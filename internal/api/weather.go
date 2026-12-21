@@ -42,14 +42,15 @@ type WeatherDay struct {
 }
 
 type WeatherForecast struct {
-	Status    string          `json:"status"`
-	Location  string          `json:"location"`
-	Provider  string          `json:"provider"`
-	SourceURL string          `json:"source_url"`
-	FetchedAt *time.Time      `json:"fetched_at"`
-	Days      []WeatherDay    `json:"days"`
-	Current   *WeatherCurrent `json:"current"`
-	Hours     []WeatherHour   `json:"hours"`
+	Status     string          `json:"status"`
+	Location   string          `json:"location"`
+	Provider   string          `json:"provider"`
+	SourceURL  string          `json:"source_url"`
+	FetchedAt  *time.Time      `json:"fetched_at"`
+	Days       []WeatherDay    `json:"days"`
+	Current    *WeatherCurrent `json:"current"`
+	Hours      []WeatherHour   `json:"hours"`
+	LaterHours []WeatherHour   `json:"later_hours"`
 }
 
 // Current conditions are a regional weather-model estimate, not a sensor reading.
@@ -91,7 +92,7 @@ func NewWeatherService() *WeatherService {
 func emptyForecast() WeatherForecast {
 	return WeatherForecast{
 		Status: "unavailable", Location: weatherLocation, Provider: weatherProvider,
-		SourceURL: weatherSourceURL, Days: []WeatherDay{}, Hours: []WeatherHour{},
+		SourceURL: weatherSourceURL, Days: []WeatherDay{}, Hours: []WeatherHour{}, LaterHours: []WeatherHour{},
 	}
 }
 
@@ -100,6 +101,7 @@ func upcomingWeather(forecast WeatherForecast, now time.Time) WeatherForecast {
 		forecast.Hours = forecast.Hours[1:]
 	}
 	if len(forecast.Hours) > weatherHourCount {
+		forecast.LaterHours = forecast.Hours[weatherHourCount:]
 		forecast.Hours = forecast.Hours[:weatherHourCount]
 	}
 	return forecast

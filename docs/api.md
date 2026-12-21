@@ -94,11 +94,12 @@ data: refresh
 | `fetched_at` | 予報を取得した時刻（RFC 3339）。取得できない場合はnull |
 | `current` | 現在の周辺気象の推定値。取得できない場合はnull |
 | `hours` | 1時間ごとの予報（最大24件）。取得できない場合は空配列 |
+| `later_hours` | `hours` に続く、7日間の予報範囲内の時間別予報（最大144件）。取得できない場合は空配列 |
 | `days` | 日別予報の配列。取得できない場合は空配列 |
 
 `current`にはRFC 3339形式のモデル時刻（`time`）、WMO天気コード（`weather_code`）、気温（`temperature_c`、℃）、風速（`wind_speed_m_s`、m/s）、瞬間風速（`wind_gust_m_s`、m/s）が含まれます。
 
-`hours`の各要素には`time`（日本時間の時間帯の終了時刻、RFC 3339）、`weather_code`、`temperature_c`、`snowfall_cm`（直前1時間の降雪量）、`precipitation_probability_percent`（直前1時間の降水確率）、`wind_gust_m_s`（瞬間風速）が含まれます。気温・天気は終了時点の予測値です。
+`hours`と`later_hours`の各要素には`time`（日本時間の時間帯の終了時刻、RFC 3339）、`weather_code`、`temperature_c`、`snowfall_cm`（直前1時間の降雪量）、`precipitation_probability_percent`（直前1時間の降水確率）、`wind_gust_m_s`（瞬間風速）が含まれます。気温・天気は終了時点の予測値です。
 
 `days`の各要素には次のフィールドが含まれます。
 
