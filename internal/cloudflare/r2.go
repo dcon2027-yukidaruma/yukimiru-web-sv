@@ -22,6 +22,7 @@ import (
 const historyLimit = 1000
 const cacheLimit = 16 << 20
 const readConcurrency = 16
+const healthProbeInterval = 5 * time.Minute
 
 type objectClient interface {
 	PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error)
@@ -177,7 +178,7 @@ func (store *R2Store) Ping(ctx context.Context) error {
 	defer store.probeMu.Unlock()
 	// A bucket-scoped Object Read & Write token can list objects. Avoid
 	// a billable list on every container health check while R2 is healthy.
-	if time.Since(store.lastHealthy) < 30*time.Second {
+	if time.Since(store.lastHealthy) < healthProbeInterval {
 		return nil
 	}
 	_, err := store.list(ctx, &s3.ListObjectsV2Input{
