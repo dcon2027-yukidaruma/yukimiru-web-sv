@@ -23,6 +23,7 @@ type Reporter interface {
 type Server struct {
 	Store       Store
 	Cache       CandidateCache
+	Weather     *WeatherService
 	Origins     []string
 	IngestToken string
 	Now         func() time.Time
@@ -38,6 +39,7 @@ func (server Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/readings", server.ingest)
 	mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
 	mux.HandleFunc("GET /api/v1/events", server.events)
+	mux.HandleFunc("GET /api/v1/weather", server.weather)
 	return server.middleware(mux)
 }
 

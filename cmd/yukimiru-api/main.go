@@ -110,7 +110,7 @@ func run() (runError error) {
 	serverAPI := api.Server{
 		Store: api.MariaStore{DB: db}, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
 		IngestToken: os.Getenv("INGEST_TOKEN"), Now: time.Now, Reporter: reporting,
-		StreamDone: ctx.Done(),
+		StreamDone: ctx.Done(), Weather: api.NewWeatherService(),
 	}
 	server := &http.Server{
 		Addr: env("LISTEN_ADDR", ":8080"), Handler: serverAPI.Handler(),
