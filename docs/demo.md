@@ -18,7 +18,7 @@ flowchart LR
 
 ## 準備
 
-Docker（Compose v2）、Node.js 24、npm、Python 3.13、uv、Gitを用意します。4つのリポジトリを同じディレクトリに配置します。
+Docker（Compose v2）、Node.js 24、npm、Python 3.13、uv、Rustup、Gitを用意します。4つのリポジトリを同じディレクトリに配置します。3Dの積雪メッシュをビルドするため、Rust 1.91.1とWebAssemblyターゲットをインストールします。
 
 ```sh
 git clone https://github.com/dcon2027-yukidaruma/yukimiru-web-sv.git
@@ -26,6 +26,7 @@ git clone https://github.com/dcon2027-yukidaruma/yukimiru-web-front.git
 git clone https://github.com/dcon2027-yukidaruma/yukimiru-client.git
 git clone https://github.com/dcon2027-yukidaruma/rpi-emulator.git
 cd yukimiru-web-sv
+rustup toolchain install 1.91.1 --profile minimal --target wasm32-unknown-unknown
 ```
 
 ## 起動
