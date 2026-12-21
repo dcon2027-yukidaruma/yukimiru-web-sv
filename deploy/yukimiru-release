@@ -79,7 +79,7 @@ if ! API_IMAGE="$image" API_VERSION="$digest" "${compose[@]}" up -d --wait --no-
     API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
     exit 1
 fi
-if ! curl --fail --silent --show-error --max-time 10 -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz >/dev/null; then
+if ! curl --fail --silent --show-error --max-time 10 --retry 4 --retry-all-errors --retry-delay 2 -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz >/dev/null; then
     echo "Traefik health check failed; attempting previous image." >&2
     API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
     exit 1
