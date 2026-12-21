@@ -1,0 +1,50 @@
+[
+  {
+    "sample": {
+      "device_id": "roof-01",
+      "source": "simulation",
+      "observed_at": "2026-12-21T15:00:00Z"
+    },
+    "key": "readings/v1/simulation/cm9vZi0wMQ/09221574171654775807.json"
+  },
+  {
+    "sample": {
+      "device_id": "roof-01",
+      "source": "simulation",
+      "observed_at": "2026-12-21T23:59:59.999999+09:00"
+    },
+    "key": "readings/v1/simulation/cm9vZi0wMQ/09221574171654775808.json"
+  },
+  {
+    "sample": {
+      "device_id": "roof-01",
+      "source": "simulation",
+      "observed_at": "2026-12-21T00:00:00.321Z"
+    },
+    "key": "readings/v1/simulation/cm9vZi0wMQ/09221574225654454807.json"
+  },
+  {
+    "sample": {
+      "device_id": "roof-01",
+      "source": "simulation",
+      "observed_at": "2026-12-20T15:00:00.000001999Z"
+    },
+    "key": "readings/v1/simulation/cm9vZi0wMQ/09221574258054775806.json"
+  },
+  {
+    "sample": {
+      "device_id": "roof-01",
+      "source": "simulation",
+      "observed_at": "2026-12-21T00:00:00+09:00"
+    },
+    "key": "readings/v1/simulation/cm9vZi0wMQ/09221574258054775807.json"
+  },
+  {
+    "sample": {
+      "device_id": "roof-01",
+      "source": "simulation",
+      "observed_at": "2026-12-20T14:59:59.999999Z"
+    },
+    "key": "readings/v1/simulation/cm9vZi0wMQ/09221574258054775808.json"
+  }
+]

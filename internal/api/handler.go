@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"runtime/debug"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 const maxBody = 256 << 10
@@ -34,10 +37,22 @@ type Server struct {
 		Publish(Dashboard)
 	}
 	eventsHub *eventHub
+	relay     *readingRelay
 }
 
 func (server Server) Handler() http.Handler {
+	return server.HandlerWithRedis(context.Background(), nil)
+}
+
+// HandlerWithRedis starts one optional Pub/Sub relay for all local SSE and
+// Realtime consumers. The caller owns the Redis client and the server context.
+func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client) http.Handler {
 	server.eventsHub = newEventHub()
+	if client != nil {
+		server.relay = newReadingRelay(client)
+		go server.relay.publish(ctx, client)
+		go server.receiveReadings(ctx, client)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("POST /api/v1/readings", server.ingest)
@@ -127,18 +142,20 @@ func fail(w http.ResponseWriter, code int, message string) {
 	writeJSON(w, code, map[string]string{"error": message})
 }
 
-func (server Server) internalError(w http.ResponseWriter, err error) {
-	report := fmt.Errorf("storage operation failed (%T)", err)
-	slog.Error(report.Error())
+func (server Server) storageError(w http.ResponseWriter, operation string, err error) {
+	const message = "storage operation failed"
+	backend, cause := storageBackend(server.Store), storageCause(err)
+	slog.Error(message, "operation", operation, "backend", backend, "cause", cause)
 	if server.Reporter != nil {
-		server.Reporter.Error(report)
+		// Never wrap the original error. Reporters can inspect the entire chain.
+		server.Reporter.Error(fmt.Errorf(message+" operation=%s backend=%s cause=%s", operation, backend, cause))
 	}
 	fail(w, http.StatusServiceUnavailable, "storage is unavailable")
 }
 
 func (server Server) health(w http.ResponseWriter, r *http.Request) {
 	if err := server.Store.Ping(r.Context()); err != nil {
-		server.internalError(w, err)
+		server.storageError(w, "ping", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -174,15 +191,12 @@ func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusConflict, err.Error())
 			return
 		}
-		server.internalError(w, err)
+		server.storageError(w, "save", err)
 		return
 	}
-	server.eventsHub.notify(selection{device: sample.DeviceID, source: sample.Source})
-	if server.Realtime != nil {
-		now := server.Now()
-		update := buildDashboard(sample.DeviceID, sample.Source, []Sample{sample}, now)
-		update.Candidates = candidates(update, now)
-		server.Realtime.Publish(update)
+	server.deliverReading(sample)
+	if server.relay != nil {
+		server.relay.enqueue(sample)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -190,7 +204,7 @@ func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
 func requestedSelection(r *http.Request) selection {
 	device, source := r.URL.Query().Get("device_id"), r.URL.Query().Get("source")
 	if device == "" {
-		device = defaultDevice
+		device = DefaultDevice
 	}
 	if source == "" {
 		source = SourceSimulation
@@ -200,17 +214,25 @@ func requestedSelection(r *http.Request) selection {
 
 func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	current := requestedSelection(r)
-	if err := validateSelection(current.device, current.source); err != nil {
+	if err := ValidateSelection(current.device, current.source); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	samples, err := server.Store.History(r.Context(), current.device, current.source)
+	latestOnly := r.URL.Query().Get("history") == "0"
+	read := server.Store.History
+	if store, ok := server.Store.(LatestStore); latestOnly && ok {
+		read = store.Latest
+	}
+	samples, err := read(r.Context(), current.device, current.source)
 	if err != nil {
-		server.internalError(w, err)
+		server.storageError(w, "history", err)
 		return
 	}
 	now := server.Now()
 	dashboard := buildDashboard(current.device, current.source, samples, now)
+	if latestOnly {
+		dashboard.History = []Sample{}
+	}
 	dashboard.Candidates = cachedCandidates(r.Context(), server.Cache, dashboard, now)
 	writeJSON(w, http.StatusOK, dashboard)
 }

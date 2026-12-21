@@ -1,0 +1,61 @@
+---
+- name: Install independent R2 readings backup
+  hosts: all
+  become: true
+  tasks:
+    - name: Validate dedicated read-only backup settings
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - r2_endpoint is match('^https://[a-z0-9.-]+[.]r2[.]cloudflarestorage[.]com$')
+          - r2_bucket is match('^[a-z0-9-]+$')
+          - r2_backup_access_key_id is match('^[A-Za-z0-9]+$')
+          - r2_backup_secret_access_key is match('^[A-Za-z0-9+/=_-]+$')
+          - r2_backup_access_key_id != (r2_access_key_id | default(''))
+          - r2_backup_heartbeat_url | default('') is match('^(https://[^\s]+)?$')
+      no_log: true
+
+    - name: Install S3 client
+      ansible.builtin.apt:
+        name: python3-boto3
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install snapshot and recovery tool
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/r2_backup.py"
+        dest: /usr/local/sbin/yukimiru-r2-backup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install protected backup settings
+      ansible.builtin.copy:
+        dest: /etc/yukimiru-r2-backup.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          R2_ENDPOINT={{ r2_endpoint }}
+          R2_BUCKET={{ r2_bucket }}
+          R2_BACKUP_ACCESS_KEY_ID={{ r2_backup_access_key_id }}
+          R2_BACKUP_SECRET_ACCESS_KEY={{ r2_backup_secret_access_key }}
+          R2_BACKUP_HEARTBEAT_URL={{ r2_backup_heartbeat_url | default('') }}
+      no_log: true
+
+    - name: Install daily backup units
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+      loop:
+        - yukimiru-r2-backup.service
+        - yukimiru-r2-backup.timer
+
+    - name: Enable daily R2 backup
+      ansible.builtin.systemd_service:
+        name: yukimiru-r2-backup.timer
+        daemon_reload: true
+        enabled: true
+        state: started

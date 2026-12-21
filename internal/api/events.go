@@ -60,7 +60,7 @@ func (hub *eventHub) notify(current selection) {
 
 func (server Server) events(w http.ResponseWriter, r *http.Request) {
 	current := requestedSelection(r)
-	if err := validateSelection(current.device, current.source); err != nil {
+	if err := ValidateSelection(current.device, current.source); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}

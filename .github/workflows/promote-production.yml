@@ -2,6 +2,9 @@ name: Atlas apply (pull deployment)
 
 on:
   workflow_call:
+    secrets:
+      ATLAS_MEMBERS_TOKEN:
+        required: true
     inputs:
       digest:
         description: Digest of the image published by the successful CI jobs
@@ -24,7 +27,7 @@ jobs:
       group: yukimiru-production-promotion
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Require active organization membership
@@ -58,7 +61,7 @@ jobs:
             echo "No successful CI publish job for current main. Run CI before retrying Atlas apply." >&2
             exit 1
           fi
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

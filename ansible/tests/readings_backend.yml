@@ -1,0 +1,68 @@
+---
+- name: Test readings backend preflight on disposable local configurations
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    api_image: example
+    db_password: example
+    db_root_password: example
+    redis_password: example
+    ingest_token: example
+    public_mode: private
+    legacy_db: |
+      API_IMAGE=old
+      R2_ENDPOINT=
+      R2_BUCKET=
+      R2_ACCESS_KEY_ID=
+      R2_SECRET_ACCESS_KEY=
+    legacy_r2: |
+      API_IMAGE=old
+      R2_ENDPOINT=https://example.invalid
+      R2_BUCKET=bucket
+      R2_ACCESS_KEY_ID=id
+      R2_SECRET_ACCESS_KEY=secret
+    marked_r2: "READINGS_BACKEND=r2\n{{ legacy_r2 }}"
+  tasks:
+    - name: Create isolated deployment
+      ansible.builtin.tempfile:
+        state: directory
+      register: fixture
+    - block:
+        - name: Exercise deployment transitions
+          ansible.builtin.include_tasks: readings_case.yml
+          vars:
+            deploy_directory: "{{ fixture.path }}"
+            readings_backend: "{{ item.backend }}"
+            operation: "{{ item.operation | default('deploy') }}"
+            r2_migrate_readings: "{{ item.migrate | default(false) }}"
+            r2_rollback_sync_confirmed: "{{ item.rollback | default(false) }}"
+            r2_endpoint: "{{ 'https://example.invalid' if item.r2 | default(false) else '' }}"
+            r2_bucket: "{{ 'bucket' if item.r2 | default(false) else '' }}"
+            r2_access_key_id: "{{ 'id' if item.r2 | default(false) else '' }}"
+            r2_secret_access_key: "{{ item.secret | default('secret' if item.r2 | default(false) else '') }}"
+          loop:
+            - { allowed: true }
+            - { active: "{{ legacy_db }}", allowed: true }
+            - { active: "{{ legacy_db }}", backend: mariadb, allowed: true }
+            - { active: "{{ legacy_db }}", backend: r2, r2: true, allowed: false }
+            - { active: "{{ legacy_db }}", backend: r2, r2: true, migrate: true, allowed: true }
+            - { active: "{{ legacy_db }}", backend: r2, r2: true, migrate: true, operation: apply, allowed: false }
+            - { active: "{{ legacy_r2 }}", allowed: false }
+            - { active: "{{ legacy_r2 }}", r2: true, allowed: false }
+            - { active: "{{ legacy_r2 }}", backend: r2, r2: true, allowed: true }
+            - { active: "{{ marked_r2 }}", backend: r2, allowed: false }
+            - { active: "{{ marked_r2 }}", backend: r2, r2: true, secret: "", allowed: false }
+            - { active: "{{ marked_r2 }}", backend: r2, r2: true, secret: " ", allowed: false }
+            - { active: "{{ marked_r2 }}", backend: mariadb, allowed: false }
+            - { active: "{{ marked_r2 }}", rollback: true, allowed: false }
+            - { active: "{{ marked_r2 }}", backend: mariadb, rollback: true, operation: plan, allowed: false }
+            - { active: "{{ marked_r2 }}", backend: mariadb, rollback: true, allowed: true }
+            - { active: "{{ marked_r2 }}", backend: r2, r2: true, operation: plan, allowed: true }
+            - { active: "READINGS_BACKEND=r2", backend: mariadb, allowed: false }
+            - { active: "READINGS_BACKEND=invalid", backend: mariadb, allowed: false }
+      always:
+        - name: Clean up disposable deployment
+          ansible.builtin.file:
+            path: "{{ fixture.path }}"
+            state: absent

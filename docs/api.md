@@ -43,12 +43,15 @@ R2設定時は、正規化した計測結果ごとにJSONオブジェクトを�
 
 `GET /api/v1/dashboard?device_id=roof-01&source=simulation`は、機器・データ種別ごとに最大1,000件の履歴（古い順）と最新計測結果を返します。クエリを省略すると`roof-01`の`simulation`を取得します。
 
+トップ画面では`GET /api/v1/dashboard?device_id=roof-01&source=simulation&history=0`を使います。`history=0`を指定すると、採取時刻が最も新しい計測を最大1件だけ読み出し、`history`には空配列を返します。最新値・鮮度・センサー状態・候補の判定は履歴を取得する場合と同じです。
+
 | フィールド | 内容 |
 | --- | --- |
 | `device_id` | 機器ID |
 | `source` | 計測のデータ種別 |
 | `latest` | 最新計測結果。未取得の場合はJSONのnull |
-| `history` | 履歴。未取得の場合は空配列 |
+| `server_time` | 鮮度判定に使ったサーバー時刻（UTC）。配信時も同じ基準を使用します。 |
+| `history` | 履歴。未取得の場合や`history=0`の指定時は空配列 |
 | `stale` | 未取得、または最後の計測から10分を超えた状態 |
 | `sensor_states` | 7種類のセンサーごとの現在の状態 |
 | `candidates` | 日本時間の当日から7日分の除雪候補 |
@@ -57,17 +60,25 @@ R2設定時は、正規化した計測結果ごとにJSONオブジェクトを�
 
 ## ダッシュボードの自動更新
 
-Realtime SFUの設定時は、WebRTC DataChannelで受信した計測結果をブラウザーの表示に反映します。`readings-measured`と`readings-simulation`のチャンネルで種別を分離します。Go APIがSFUへの公開側接続を管理し、ブラウザーはSFUに購読側として接続します。
+Realtime SFUの設定時は、WebRTC DataChannelで受信した計測結果をブラウザーの表示に反映します。機器IDと種別の組ごとにチャンネルを分け、通常のJSONと再取得を促す`refresh`を同じ宛先に送ります。Go APIがSFUへの公開側接続を管理し、ブラウザーはSFUに購読側として接続します。
 
 シグナリングでは以下のPOST APIを順番に使用します。秘密鍵はAPIサーバーに保管します。
 
 | API | リクエスト | レスポンス |
 | --- | --- | --- |
-| `/api/v1/realtime/session` | `source` | `token`、`sessionDescription`（offer） |
+| `/api/v1/realtime/session` | `source`、`device_id`（省略時は`roof-01`） | `token`、`sessionDescription`（offer） |
 | `/api/v1/realtime/answer` | `token`、`sessionDescription`（answer） | `ok` |
-| `/api/v1/realtime/channel` | `token`（WebRTC接続確立後） | `channelId` |
+| `/api/v1/realtime/channel` | `token`（WebRTC接続確立後） | `channelId`、`channelName` |
 
-WebRTCのチャンネル確立後、ブラウザーは`ready`を送信します。受信メッセージは最新の計測結果・センサー状態・候補を含むダッシュボード形式のJSONです。`history`は空配列となり、過去の計測結果はダッシュボードAPIから取得します。接続中は10秒間隔の`heartbeat`で配信経路を監視し、再接続時と1分ごとにR2の履歴と同期します。16 KiBを超えるメッセージを受信対象とする場合は`refresh`を送り、ダッシュボードAPIで取得します。
+シグナリングの有効期間は`session`の受付から45秒間です。`answer`と`channel`は順番に1回ずつ実行します。順序違い、期限切れ、重複使用は400を返します。処理中に接続先が停止した場合は、新しい`session`から再接続できます。
+
+単一APIでは既定の`REALTIME_SIGNALING_STORE=memory`を使用します。複数台へ振り分けるときは全APIで`REALTIME_SIGNALING_STORE=redis`（Ansibleの`realtime_signaling_store`）、同じSFUアプリと同じRedisデータベース（`REDIS_URL`）を指定します。Redisには購読側セッションID、購読対象、進行状態を保存し、アプリ当たり同時に256件まで受け付けます。`channel`を処理するAPIの公開側接続に紐づくため、接続先を固定する必要はありません。共有状態を読み書きできない場合は503を返し、ブラウザーはSSEや定期取得を利用しながら再接続します。
+
+移行時はAPIを先に更新します。従来の画面が`{"source":"measured"}`だけを送る場合も、`roof-01`の実測を引き続き`readings-measured`で受信できます。デモの`readings-simulation`も同様です。別の機器を表示する画面は接続・再接続のたびに、例えば`{"source":"measured","device_id":"roof-02"}`を`session`に送り、`channel`が返す`channelName`と`channelId`でDataChannelを作成します。機器IDの形式は計測送信時と同じです。
+
+同じ組の購読者は公開側のチャンネルを共有します。公開側の接続ごとに既定の2本を含む最大64本を保持します。上限に達すると、新しい組の`channel`は503を返し、画面はSSEまたは定期取得を継続します。公開側の再接続時にチャンネルを作り直します。
+
+WebRTCのチャンネル確立後、ブラウザーは`ready`を送信します。受信メッセージは最新の計測結果・センサー状態・候補を含むダッシュボード形式のJSONです。`history`は空配列となり、過去の計測結果はダッシュボードAPIから取得します。接続中は10秒間隔の`heartbeat`で配信経路を監視し、トップ画面では再接続時と1分ごとにダッシュボードAPIの最新値と同期します。16 KiBを超えるメッセージを受信対象とする場合は`refresh`を送り、ダッシュボードAPIで取得します。
 
 SFUへの接続が確立していない場合、以下のSSEまたは定期取得に切り替わります。
 
@@ -80,7 +91,15 @@ data: refresh
 
 最初の接続時、対象機器・データ種別の計測結果が保存されたとき、および1分ごとに上記のメッセージを送ります。画面はこの通知を受けてダッシュボードAPIから最新の情報を取得します。1分ごとの通知により、計測の鮮度や候補日の日付の切り替わりも反映します。接続中は15秒ごとにハートビートのコメントを送ります。切断時は`EventSource`が再接続し、再接続後に送られる最初の通知で最新情報を取得できます。
 
-更新通知はアプリの単一インスタンス内で配信します。前段のプロキシはSSEレスポンスをバッファリングせず、長時間の接続を維持できる構成で運用します。
+前段のプロキシはSSEレスポンスをバッファリングせず、長時間の接続を維持できる構成で運用します。
+
+### 複数のAPIインスタンス間での配信
+
+すべてのAPIで同じ計測ストレージと同じ`REDIS_URL`を設定します。各APIはブラウザーの接続数にかかわらず、1本の接続でRedis Pub/Subの`yukimiru:readings:v1:<RedisのDB番号>`を購読します。チャンネルには保存済みの計測値を送るため、環境ごとにRedisを分離し、チャンネルの読み書きは信頼できるAPIに限定してください。
+
+保存したAPIは自分の購読者へ通知し、ほかのAPIへ非同期に計測結果を送ります。受信側は再保存や再送をせず、機器IDと種別が一致するSSE購読者に更新を通知します。WebRTCでは機器IDを含む更新を各APIの該当種別のチャンネルへ送ります。各APIは自分が送った通知を無視します。直近1,024件のいずれかと機器ID・種別・観測時刻が一致する計測は重複して配信しません。
+
+`REDIS_URL`未設定時は各API内だけで配信します。Redisへの接続や配信完了を待たずにAPIを起動し、保存結果を返します。Redis切断中や送信キューが満杯の場合も保存と同じAPI内の配信は継続します。Redis復旧後は自動で再購読します。Pub/Subに再生機能はないため、受信できなかった更新は画面の再接続時または1分ごとの照合で反映します。
 
 ## 気象予報
 
@@ -143,10 +162,24 @@ make test-integration
 make test-e2e
 ```
 
-結合・E2Eテストには初期マイグレーションを適用したテスト専用MariaDB、Redis、`DATABASE_DSN`、`REDIS_URL`が必要です。E2EテストではHTTPサーバーを起動し、TCPによるリクエストからMariaDBへの保存・Redisの候補キャッシュ・ダッシュボード取得までを確認します。単体テストはメモリ上のデータ層とSQLモックで検証します。各スイートでAPI・モデル・ストレージのパッケージ全体についてGoの文カバレッジ80%以上を検査し、結果は`coverage/`に保存されます。
+結合・E2Eテストには初期マイグレーションを適用したテスト専用MariaDB、Redis、`DATABASE_DSN`、`REDIS_URL`が必要です。E2EテストではHTTPサーバーを起動し、TCPによるリクエストからMariaDBへの保存・Redisの候補キャッシュ・ダッシュボード取得までを確認します。単体テストはメモリ上のデータ層とSQLモックで検証します。
+
+`internal/api`の文カバレッジは各スイートで80%以上を必須とします。`make test-unit`では`internal/cloudflare`も独立して80%以上を検査します。R2の異常応答はローカルHTTPサーバーで再現し、Realtimeの配信・再接続・終了処理は模擬SFUとループバック上のWebRTC接続で検証します。実バケットや外部SFUは不要です。結果は`coverage/`に保存し、CIの単体テストでは`unit.out`と`cloudflare.out`を成果物`unit-coverage`にまとめます。
 
 未取得、部分失敗、全欠測、未校正、範囲の境界、範囲外、古いデータ、再送、内容の競合、不正な入力、ストレージ障害、実測とデモの分離を検証します。気象予報は各スイートでローカルのHTTPサーバーから固定データを取得し、欠測、形式・単位・日付の不正、キャッシュの期限、提供元の障害と回復を検証します。CIから外部予報サービスへ通信しません。
 
 ## 監視
 
-`SENTRY_DSN`を設定すると、リクエスト中のストレージ例外、HTTPハンドラーのパニック、および起動・停止時のエラーをSentryに送信します。例外報告にはエラーの型を含め、計測値やリクエスト本文、送信トークンを含めません。Datadog Agentを`DD_AGENT_HOST`で設定すると、DogStatsD経由でHTTPのリクエスト数、応答時間、5xxエラー数を送信します。タグには環境、サービス名、バージョン、ルートなどを含めます。
+`SENTRY_DSN`を設定すると、リクエスト中のストレージ例外、HTTPハンドラーのパニック、および起動・停止時のエラーをSentryに送信します。例外報告には計測値やリクエスト本文、送信トークンを含めません。
+
+ストレージ障害時はHTTP 503を返し、ログとSentryに操作名（`operation`）、保存先（`backend`）、原因（`cause`）を記録します。元のエラー文や接続情報は記録しません。
+
+- `operation` は疎通確認を `ping`、保存を `save`、履歴取得を `history` とします。
+- `backend` は `mariadb`、`r2`、判別できない場合は `unknown` です。
+- `cause` は処理中断を `canceled`、時間切れを `timeout`、接続障害を `connection`、JSONの形式不正を `invalid_data`、保存先からのエラー応答を `backend`、その他を `unknown` とします。
+
+Datadog Agentを`DD_AGENT_HOST`で設定すると、DogStatsD経由でHTTPのリクエスト数、応答時間、5xxエラー数を送信します。タグには環境、サービス名、バージョン、ルートなどを含めます。
+
+Realtimeの計測通知は、DogStatsDの`yukimiru.api.realtime.publications`で10秒ごとに件数を送信します。`result:sent`はDataChannelへの送信成功で、ブラウザーの受信は保証しません。送信エラーは`result:failed`、`reason:send_error`で確認できます。ハートビートは集計せず、機器IDや計測内容はタグに含めません。
+
+即時配信の見送りは`result:skipped`に絞り、`reason`別に集計します。`not_connected`は公開側の未接続、`no_channel`は配信先チャンネルなし、`queue_full`はキュー満杯、`stale_queue`は再接続時の古い通知の破棄、`backpressure`は送信バッファが1MiBを超えた場合です。

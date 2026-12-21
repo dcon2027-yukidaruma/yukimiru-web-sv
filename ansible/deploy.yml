@@ -9,8 +9,6 @@
     api_local_build: false
     enable_pull_release: true
     r2_migrate_readings: false
-    compose_files: "{{ ['-f', 'compose.yaml'] + (['-f', 'compose.direct.yaml'] if public_mode == 'direct' else []) }}"
-    compose_command: "{{ ['docker', 'compose'] + compose_files }}"
   tasks:
     - name: Validate deployment options
       ansible.builtin.assert:
@@ -25,10 +23,11 @@
           - ingest_token is match('^[A-Za-z0-9_~-]{32,}$')
           - public_mode != 'tunnel' or cloudflare_tunnel_token | default('') | length > 0
           - public_mode != 'direct' or acme_email | default('') | length > 0
-          - not (r2_migrate_readings | bool) or operation == 'deploy'
-          - not (r2_migrate_readings | bool) or (r2_endpoint | default('') | length > 0 and r2_bucket | default('') | length > 0 and r2_access_key_id | default('') | length > 0 and r2_secret_access_key | default('') | length > 0)
         fail_msg: "Check the deployment variables and required secrets."
       no_log: true
+
+    - name: Check readings storage before changing the deployment
+      ansible.builtin.import_tasks: validate_readings_backend.yml
 
     - name: Install Docker and Compose from Ubuntu
       ansible.builtin.apt:
@@ -48,8 +47,8 @@
         state: started
         enabled: true
 
-    - name: Pause release polling before migrating readings
-      when: r2_migrate_readings | bool
+    - name: Pause release polling before changing readings storage
+      when: r2_migrate_readings | bool or r2_rollback_sync_confirmed | default(false) | bool
       block:
         - name: Check for the installed release timer
           ansible.builtin.stat:
@@ -103,133 +102,16 @@
         mode: "0644"
         directory_mode: "0700"
 
-    - name: Install environment
-      ansible.builtin.template:
-        src: env.j2
-        dest: "{{ deploy_directory }}/.env"
+    - name: Install MariaDB backup command
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/yukimiru-backup-mariadb"
+        dest: /usr/local/sbin/yukimiru-backup-mariadb
         owner: root
         group: root
-        mode: "0600"
-      no_log: true
+        mode: "0755"
 
-    - name: Configure Traefik
-      ansible.builtin.template:
-        src: "{{ item.template }}"
-        dest: "{{ deploy_directory }}/traefik/{{ item.target }}"
-        owner: root
-        group: root
-        mode: "0644"
-      loop:
-        - template: traefik.yml.j2
-          target: traefik.yaml
-        - template: dynamic.yml.j2
-          target: dynamic.yaml
-      register: traefik_config
-
-    - name: Start MariaDB and wait for health check
-      ansible.builtin.command:
-        argv: "{{ compose_command + ['up', '-d', '--wait', 'mariadb'] }}"
-        chdir: "{{ deploy_directory }}"
-      changed_when: false
-
-    - name: Back up MariaDB before any migration
-      when: operation in ['deploy', 'apply']
-      block:
-        - name: Prepare backups directory
-          ansible.builtin.file:
-            path: "{{ deploy_directory }}/backups"
-            state: directory
-            mode: "0700"
-        - name: Export consistent database dump
-          ansible.builtin.shell:
-            cmd: |
-              set -e
-              umask 077
-              backup="backups/yukimiru-$(date -u +%Y%m%dT%H%M%SZ).sql"
-              docker compose -f compose.yaml exec -T mariadb sh -ec \
-                'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --user=root --single-transaction --databases yukimiru' > "$backup.tmp"
-              mv "$backup.tmp" "$backup"
-            chdir: "{{ deploy_directory }}"
-          changed_when: true
-          no_log: true
-
-    - name: Show pending database migration
-      ansible.builtin.command:
-        argv: "{{ compose_command + ['run', '--rm', '-T', 'atlas', 'migrate', 'apply', '--dry-run', '--dir', 'file:///migrations', '--url', 'maria://yukimiru:' ~ db_password ~ '@mariadb:3306/yukimiru'] }}"
-        chdir: "{{ deploy_directory }}"
-      changed_when: false
-      register: atlas_plan
-      no_log: true
-
-    - name: Publish database migration plan without credentials
-      ansible.builtin.debug:
-        msg: "{{ atlas_plan.stdout }}"
-
-    - name: Apply pending database migration
-      ansible.builtin.command:
-        argv: "{{ compose_command + ['run', '--rm', '-T', 'atlas'] }}"
-        chdir: "{{ deploy_directory }}"
-      when: operation in ['deploy', 'apply']
-      register: atlas_apply
-      changed_when: "'No migration files to execute' not in atlas_apply.stdout"
-      no_log: true
-
-    - name: Update application
-      when: operation == 'deploy'
-      block:
-        - name: Authenticate to GHCR for private image
-          ansible.builtin.command:
-            argv: ['docker', 'login', 'ghcr.io', '-u', "{{ ghcr_read_user }}", '--password-stdin']
-            stdin: "{{ ghcr_read_token }}"
-          when: ghcr_read_token | default('') | length > 0
-          changed_when: false
-          no_log: true
-
-        - name: Pull application image
-          ansible.builtin.command:
-            argv: "{{ compose_command + ['pull', 'api'] }}"
-            chdir: "{{ deploy_directory }}"
-          when: not api_local_build | bool
-          changed_when: false
-
-        - name: Migrate all readings to R2 before enabling the new store
-          when: r2_migrate_readings | bool
-          block:
-            - name: Stop old ingestion while copying history
-              ansible.builtin.command:
-                argv: "{{ compose_command + ['stop', 'api'] }}"
-                chdir: "{{ deploy_directory }}"
-              changed_when: true
-            - name: Copy MariaDB readings to R2
-              ansible.builtin.command:
-                argv: "{{ compose_command + ['run', '--rm', '--no-deps', '-T', 'api', 'migrate-readings'] }}"
-                chdir: "{{ deploy_directory }}"
-              changed_when: true
-
-
-        - name: Start application and reverse proxy
-          ansible.builtin.command:
-            argv: "{{ compose_command + ['up', '-d', '--wait', '--remove-orphans'] }}"
-            chdir: "{{ deploy_directory }}"
-          changed_when: true
-
-        - name: Restart Traefik when configuration has changed
-          ansible.builtin.command:
-            argv: "{{ compose_command + ['restart', 'traefik'] }}"
-            chdir: "{{ deploy_directory }}"
-          when: traefik_config.changed
-          changed_when: true
-
-        - name: Check the API through Traefik
-          ansible.builtin.uri:
-            url: http://127.0.0.1:8080/healthz
-            headers:
-              Host: api.yukimiru.iy0306.com
-            status_code: 200
-          register: api_health
-          until: api_health.status == 200
-          retries: 12
-          delay: 5
+    - name: Prepare and verify candidate configuration
+      ansible.builtin.import_tasks: deploy-candidate.yml
 
     - name: Install release wrapper
       ansible.builtin.copy:

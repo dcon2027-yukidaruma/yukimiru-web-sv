@@ -23,6 +23,11 @@ type Store interface {
 	Ping(context.Context) error
 }
 
+// LatestStore returns at most one sample, selected by observation time.
+type LatestStore interface {
+	Latest(context.Context, string, string) ([]Sample, error)
+}
+
 type MariaStore struct{ DB *sql.DB }
 
 func (store MariaStore) Save(ctx context.Context, sample Sample) error {
@@ -55,7 +60,15 @@ func (store MariaStore) Save(ctx context.Context, sample Sample) error {
 }
 
 func (store MariaStore) History(ctx context.Context, device, source string) ([]Sample, error) {
-	rows, err := store.DB.QueryContext(ctx, "SELECT observed_at, readings FROM readings WHERE device_id = ? AND source = ? ORDER BY observed_at DESC LIMIT ?", device, source, historyLimit)
+	return store.recent(ctx, device, source, historyLimit)
+}
+
+func (store MariaStore) Latest(ctx context.Context, device, source string) ([]Sample, error) {
+	return store.recent(ctx, device, source, 1)
+}
+
+func (store MariaStore) recent(ctx context.Context, device, source string, limit int) ([]Sample, error) {
+	rows, err := store.DB.QueryContext(ctx, "SELECT observed_at, readings FROM readings WHERE device_id = ? AND source = ? ORDER BY observed_at DESC LIMIT ?", device, source, limit)
 	if err != nil {
 		return nil, err
 	}

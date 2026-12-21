@@ -3,8 +3,8 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 umask 077
 
-if [[ $# != 2 || ! $1 =~ ^(plan|apply|deploy)$ || ! $2 =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "Expected: plan|apply|deploy sha256:<64 hexadecimal characters>." >&2
+if [[ $# != 2 || ! $1 =~ ^(plan|apply|deploy|auto-deploy)$ || ! $2 =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected: plan|apply|deploy|auto-deploy sha256:<64 hexadecimal characters>." >&2
     exit 64
 fi
 operation=$1
@@ -14,19 +14,55 @@ cd /opt/yukimiru
 exec 9>/run/lock/yukimiru-release.lock
 flock -n 9 || { echo "A release operation is in progress." >&2; exit 75; }
 
-# Load only the known URL-safe password; never source the environment file as code.
-db_password=$(sed -n 's/^DB_PASSWORD=//p' .env)
-[[ $db_password =~ ^[A-Za-z0-9_~-]{16,}$ ]] || exit 78
-db_url="maria://yukimiru:$db_password@mariadb:3306/yukimiru"
 stage=$(mktemp -d /opt/yukimiru/.release.XXXXXXXX)
+state=.release-attempts
+max_attempts=3
+attempt=0
+reserve_attempt() {
+    local previous count=0
+    if [[ -e $state ]]; then
+        if ! read -r previous count < "$state" || [[ ! $previous =~ ^sha256:[0-9a-f]{64}$ || ! $count =~ ^[1-9]$ ]]; then
+            echo "Invalid automatic release state in $state." >&2
+            exit 65
+        fi
+        if [[ $previous != "$digest" ]]; then
+            count=0
+        fi
+    fi
+    if (( count >= max_attempts )); then
+        echo "Automatic deployment of $digest paused after $count attempts. Retry explicitly with yukimiru-release deploy." >&2
+        exit 75
+    fi
+    # Reserve under the release lock before any dump, including on timeout or reboot.
+    printf '%s %d\n' "$digest" "$((count + 1))" > "$stage/attempts"
+    mv "$stage/attempts" "$state"
+    attempt=$((count + 1))
+}
+
 container=""
 cleanup() {
+    local status=$?
+    if (( status != 0 && attempt > 0 )); then
+        local message="Yukimiru automatic deployment of $digest failed ($attempt/$max_attempts)."
+        if (( attempt == max_attempts )); then
+            message+=" Automatic deployment paused. Check journalctl -u yukimiru-release.service."
+            wall -t 5 "$message" || true
+        fi
+        echo "<3>$message" >&2
+    fi
     if [[ -n $container ]]; then
         docker rm -v "$container" >/dev/null || true
     fi
     rm -rf -- "$stage"
 }
 trap cleanup EXIT
+if [[ $operation == auto-deploy ]]; then
+    reserve_attempt
+fi
+# Load only the known URL-safe password; never source the environment file as code.
+db_password=$(sed -n 's/^DB_PASSWORD=//p' .env)
+[[ $db_password =~ ^[A-Za-z0-9_~-]{16,}$ ]] || exit 78
+db_url="maria://yukimiru:$db_password@mariadb:3306/yukimiru"
 docker pull "$image"
 container=$(docker create "$image")
 mkdir "$stage/migrations"
@@ -59,13 +95,7 @@ run_atlas migrate apply --dry-run --dir file:///candidate --url "$db_url"
 if [[ $operation == plan ]]; then
     exit 0
 fi
-mkdir -p backups
-backup="backups/yukimiru-$(date -u +%Y%m%dT%H%M%SZ).sql"
-# MariaDB's password is expanded by the shell inside the database container.
-# shellcheck disable=SC2016
-"${compose[@]}" exec -T mariadb sh -ec \
-    'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --user=root --single-transaction --databases yukimiru' > "$backup.tmp"
-mv "$backup.tmp" "$backup"
+/usr/local/sbin/yukimiru-backup-mariadb
 run_atlas migrate apply --dir file:///candidate --url "$db_url"
 # Keep the local Atlas directory consistent with the schema that was applied.
 mv migrations "$stage/previous-migrations"
@@ -73,20 +103,43 @@ mv "$stage/migrations" migrations
 if [[ $operation == apply ]]; then
     exit 0
 fi
+check_api() {
+    curl --fail --silent --show-error --max-time 10 --retry 4 --retry-all-errors --retry-delay 2 \
+        -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz >/dev/null
+}
+record_image() {
+    sed -e "s|^API_IMAGE=.*|API_IMAGE=$1|" -e "s|^API_VERSION=.*|API_VERSION=$2|" .env > "$stage/env"
+    chmod 0600 "$stage/env"
+    mv "$stage/env" .env
+}
+
 # Preserve the last known image until the new container passes its health check.
 previous_image=$(sed -n 's/^API_IMAGE=//p' .env)
 previous_version=$(sed -n 's/^API_VERSION=//p' .env)
+# An older plan/apply could have recorded an unrelated image. Trust a different
+# running version as a rollback target only after independently verifying it.
+api_id=$("${compose[@]}" ps -q api)
+if [[ -n $api_id ]]; then
+    active=$(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$api_id")
+    live_image=${active% healthy}
+    if [[ $active == *" healthy" && $live_image != "$previous_image" && $live_image != "$image" &&
+          $live_image =~ ^[[:alnum:]_./:@-]+$ ]] && check_api; then
+        previous_image=$live_image
+        previous_version=$(docker inspect --format '{{index .Config.Labels "com.datadoghq.tags.version"}}' "$api_id")
+        [[ $previous_version =~ ^[[:alnum:]_.:+-]+$ ]] || previous_version=unknown
+        record_image "$previous_image" "$previous_version"
+    fi
+fi
 if ! API_IMAGE="$image" API_VERSION="$digest" "${compose[@]}" up -d --wait --no-deps api; then
     echo "New application failed its health check; attempting previous image." >&2
     API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
     exit 1
 fi
-if ! curl --fail --silent --show-error --max-time 10 --retry 4 --retry-all-errors --retry-delay 2 -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz >/dev/null; then
+if ! check_api; then
     echo "Traefik health check failed; attempting previous image." >&2
     API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
     exit 1
 fi
-sed -e "s|^API_IMAGE=.*|API_IMAGE=$image|" -e "s|^API_VERSION=.*|API_VERSION=$digest|" .env > "$stage/env"
-chmod 0600 "$stage/env"
-mv "$stage/env" .env
+record_image "$image" "$digest"
+rm -f -- "$state"
 echo "Deployed $digest"
