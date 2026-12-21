@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Yukimiru MariaDB backup
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Asia/Tokyo
+Persistent=true
+
+[Install]
+WantedBy=timers.target

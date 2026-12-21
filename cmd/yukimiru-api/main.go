@@ -127,6 +127,40 @@ func migrate(ctx context.Context) error {
 	return nil
 }
 
+func restore(ctx context.Context) error {
+	source, err := configuredR2()
+	if err != nil {
+		return err
+	}
+	if source == nil {
+		return errors.New("R2 configuration is required for restore")
+	}
+	db, err := openMaria()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	counts, err := cloudflare.RestoreReadings(ctx, source, api.MariaStore{DB: db})
+	if err != nil {
+		if errors.Is(err, api.ErrConflict) {
+			return errors.New("MariaDB restore stopped at a conflicting observation")
+		}
+		return errors.New("MariaDB restore stopped before all R2 readings could be verified")
+	}
+	if len(counts) == 0 {
+		return errors.New("R2 restore found no readings")
+	}
+	for _, count := range counts {
+		var stored int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM readings WHERE device_id = ? AND source = ?", count.DeviceID, count.Source).Scan(&stored); err != nil || stored < count.Rows {
+			return errors.New("MariaDB restore count verification failed")
+		}
+		slog.Info("verified readings in MariaDB", "device", count.DeviceID, "source", count.Source, "r2_rows", count.Rows, "mariadb_rows", stored)
+	}
+	slog.Info("MariaDB restore completed", "selections", len(counts))
+	return nil
+}
+
 func run() (runError error) {
 	if err := sentry.Init(sentry.ClientOptions{
 		Dsn: os.Getenv("SENTRY_DSN"), Environment: env("DD_ENV", "development"),
@@ -236,10 +270,14 @@ func run() (runError error) {
 
 func main() {
 	var err error
-	if len(os.Args) == 2 && os.Args[1] == "migrate-readings" {
+	if len(os.Args) == 2 && (os.Args[1] == "migrate-readings" || os.Args[1] == "restore-readings") {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		err = migrate(ctx)
+		if os.Args[1] == "restore-readings" {
+			err = restore(ctx)
+		} else {
+			err = migrate(ctx)
+		}
 	} else {
 		err = run()
 	}

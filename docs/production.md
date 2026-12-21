@@ -10,11 +10,11 @@ flowchart LR
     Worker -->|"HTTPS API"| Tunnel["Cloudflare Tunnel"]
     Tunnel --> Traefik["Traefik"]
     Traefik --> API["Go API"]
-    API -->|"計測履歴の保存・取得"| ReadingsR2["R2 / 計測データ"]
+    API -->|"計測履歴の保存・取得"| DB[("MariaDB")]
     API -->|"WebRTC DataChannel"| SFU["Cloudflare Realtime SFU"]
     SFU -->|"WebRTC DataChannel"| Browser
-    DB[("既存MariaDB")] -->|"初回移行"| ReadingsR2
-    API --> Cache[("Redis")]
+    ReadingsR2["R2 / 既存計測データ"] -->|"復元・照合"| DB
+    API -->|"履歴・最新値のキャッシュと通知"| Cache[("Redis")]
     API --> Datadog["Datadog Agent"]
     API --> Sentry["Sentry"]
 ```
@@ -52,12 +52,17 @@ Ansibleの暗号化されたシークレットファイルに以下の設定を�
 
 Ansibleは設定の変更前に稼働中の`.env`の`READINGS_BACKEND`とR2設定を確認します。旧形式の`.env`もR2の値が残っていれば移行済みとして扱います。APIは`READINGS_BACKEND=r2`でR2設定が1項目でも欠けると起動を中止します。移行前やローカル開発では、保存先の指定とR2の4項目をすべて省略するとMariaDBを使用します。
 
-MariaDBへの切り戻しは次の手順で行います。
+### MariaDBへの移行
 
-1. 定期配備と手動配備を止め、書き込みを停止します。R2からMariaDBへ差分を同期し、機器・種別ごとに件数、観測時刻、計測値を照合します。Ansibleはこの同期を実行しません。
-2. 履歴をR2から直接取得するWebのWorkerも、切り戻し後の保存先に対応した構成へ変更します。
-3. シークレットファイルに`readings_backend: mariadb`を明記し、R2の4項目を空にします。同期を確認した担当者が通常のAnsible配備コマンドに今回だけ`-e r2_rollback_sync_confirmed=true`を追加します。`plan`や`apply`で切り戻すことはできません。
-4. 最新データと履歴が一致することを確認してから書き込みを再開します。
+本番のAPIを`restore-readings`と`GET /api/v1/history`に対応した版に更新し、Atlasで履歴キャッシュ用の世代管理テーブルとトリガーを適用します。フロントのWorkerも`HISTORY_BACKEND=mariadb`に対応する版を配備します。切り替え前はAPIがR2の使用を明示し、Workerは従来のR2履歴を返します。
+
+Tunnel構成では、`deploy/yukimiru-switch-to-mariadb`と`yukimiru-mariadb-backup.service`、`yukimiru-mariadb-backup.timer`を管理用端末から同じディレクトリにコピーし、VMで管理者権限により`bash deploy/yukimiru-switch-to-mariadb`相当を実行します。移行を行うスクリプトは、定期配備と同じロックを取得し、既存MariaDBをバックアップし、公開TunnelとAPIを一時停止します。R2の全観測を`restore-readings`でMariaDBへ取り込みます。主キーが存在する場合は計測内容を照合し、競合があれば停止します。完了時に機器・種別ごとのR2件数とMariaDB件数を確認します。
+
+移行前の`.env`は権限0600で保管します。新しい設定でMariaDBの履歴とヘルスチェックを確認し、設定を確定してから公開Tunnelを再開します。移行が途中で失敗した場合は既存のR2バックエンドを再開し、取り込んだ行は残したまま安全に再実行できます。MariaDBへの移行後に再度R2へ変更する場合は、それ以降のデータをR2へ同期してから配備してください。
+
+今後のAnsible配備では`readings_backend: mariadb`を指定し、R2の4項目を空にしてください。APIは既存の複合主キーを使う期間・カーソル検索と差分同期に対応します。Redisには履歴取得結果を1分間キャッシュします。MariaDBの世代番号を同一トランザクションで更新するため、遅延到着や変更は新しいキャッシュキーに反映されます。Redisが利用できない場合はSQLから読み取ります。
+
+MariaDBへ切り替える際、日次SQLバックアップを有効にします。R2内の既存観測・退避済みスナップショットを保管し、R2向け定期バックアップと監視タイマーは停止します。MariaDBの日次バックアップはVMの`/opt/yukimiru/backups`に保存されます。
 
 SFUの設定がある場合にリアルタイム配信が有効になり、SFUへの接続が失敗しても受信済みデータの永続化は継続します。
 

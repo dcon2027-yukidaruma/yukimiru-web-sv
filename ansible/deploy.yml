@@ -113,6 +113,26 @@
     - name: Prepare and verify candidate configuration
       ansible.builtin.import_tasks: deploy-candidate.yml
 
+    - name: Install the daily MariaDB backup timer
+      when: operation == 'deploy' and (readings_backend | default('mariadb')) == 'mariadb'
+      block:
+        - name: Install MariaDB backup units
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../deploy/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - yukimiru-mariadb-backup.service
+            - yukimiru-mariadb-backup.timer
+        - name: Enable the MariaDB backup timer
+          ansible.builtin.systemd_service:
+            name: yukimiru-mariadb-backup.timer
+            daemon_reload: true
+            enabled: true
+            state: started
+
     - name: Install release wrapper
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../deploy/yukimiru-release"
