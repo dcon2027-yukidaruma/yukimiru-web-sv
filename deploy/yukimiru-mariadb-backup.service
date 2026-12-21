@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up Yukimiru MariaDB readings
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/yukimiru
+UMask=0077
+ExecStart=/usr/bin/flock -w 600 /run/lock/yukimiru-release.lock /usr/local/sbin/yukimiru-backup-mariadb
+TimeoutStartSec=1h

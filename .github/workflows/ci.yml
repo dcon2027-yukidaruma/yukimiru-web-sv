@@ -140,7 +140,7 @@ jobs:
           shellcheck scripts/test-release-state.sh
           bash scripts/test-release-state.sh
       - name: Check shell scripts
-        run: shellcheck deploy/yukimiru-release deploy/yukimiru-release-ssh deploy/yukimiru-poll-release scripts/check-org-membership.sh scripts/demo.sh
+        run: shellcheck deploy/yukimiru-release deploy/yukimiru-release-ssh deploy/yukimiru-poll-release deploy/yukimiru-switch-to-mariadb scripts/check-org-membership.sh scripts/demo.sh
       - name: Check release retries and MariaDB backup limits
         run: |
           shellcheck deploy/yukimiru-backup-mariadb scripts/test-release-retries.sh

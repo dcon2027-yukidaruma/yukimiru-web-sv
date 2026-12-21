@@ -36,8 +36,9 @@ type Server struct {
 		http.Handler
 		Publish(Dashboard)
 	}
-	eventsHub *eventHub
-	relay     *readingRelay
+	eventsHub    *eventHub
+	relay        *readingRelay
+	historyCache *redis.Client
 }
 
 func (server Server) Handler() http.Handler {
@@ -48,6 +49,7 @@ func (server Server) Handler() http.Handler {
 // Realtime consumers. The caller owns the Redis client and the server context.
 func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client) http.Handler {
 	server.eventsHub = newEventHub()
+	server.historyCache = client
 	if client != nil {
 		server.relay = newReadingRelay(client)
 		go server.relay.publish(ctx, client)
@@ -57,6 +59,7 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("POST /api/v1/readings", server.ingest)
 	mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
+	mux.HandleFunc("GET /api/v1/history", server.history)
 	mux.HandleFunc("GET /api/v1/events", server.events)
 	mux.HandleFunc("GET /api/v1/weather", server.weather)
 	if server.Realtime != nil {

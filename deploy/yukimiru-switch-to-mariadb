@@ -1,0 +1,102 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+umask 077
+source_dir=$(dirname -- "$(readlink -f -- "$0")")
+cd /opt/yukimiru
+exec 9>/run/lock/yukimiru-release.lock
+flock -n 9 || { echo 'Another release is in progress.' >&2; exit 75; }
+compose=(docker compose --env-file .env -f compose.yaml)
+[[ $(sed -n 's/^READINGS_BACKEND=//p' .env) == r2 ]] || { echo 'Expected active R2 backend.' >&2; exit 78; }
+for unit in yukimiru-mariadb-backup.service yukimiru-mariadb-backup.timer; do
+    [[ -f $source_dir/$unit ]] || { echo 'Backup unit is missing.' >&2; exit 78; }
+done
+[[ $("${compose[@]}" ps --services --status running | grep -xc cloudflared) == 1 ]] || { echo 'Expected active production tunnel.' >&2; exit 78; }
+
+working=$(mktemp -d /opt/yukimiru/.mariadb-switch.XXXXXXXX)
+candidate=$working/env
+headers=$working/headers
+body=$working/body
+paused=false
+stopped=false
+committed=false
+resume_timer=false
+if systemctl is-active --quiet yukimiru-release.timer; then resume_timer=true; fi
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ $paused == true ]]; then
+        if [[ $committed == false && $stopped == true ]]; then
+            echo 'Reopening the previous R2 backend.'
+            "${compose[@]}" up -d --wait api || status=1
+        fi
+        "${compose[@]}" up -d --wait cloudflared || status=1
+    fi
+    if [[ $resume_timer == true ]]; then systemctl start yukimiru-release.timer || status=1; fi
+    rm -rf -- "$working"
+    exit "$status"
+}
+trap cleanup EXIT
+systemctl stop yukimiru-release.timer
+if systemctl is-active --quiet yukimiru-release.service; then
+    echo 'A release is still active; retry after it finishes.' >&2
+    exit 75
+fi
+
+# Confirm the new backend image is deployed before interrupting ingestion.
+status=$(curl -sS -o "$body" -D "$headers" -w '%{http_code}' --max-time 10 -H 'Host: api.yukimiru.iy0306.com' 'http://127.0.0.1:8080/api/v1/history')
+if [[ $status != 404 ]] || ! grep -qi '^X-Yukimiru-History-Backend: r2' "$headers"; then
+    echo 'The migration-aware API image is not running.' >&2
+    exit 78
+fi
+/usr/local/sbin/yukimiru-backup-mariadb
+mkdir -p backups
+saved=$(mktemp 'backups/pre-mariadb-env.XXXXXXXX')
+cp -- .env "$saved"
+chmod 0600 "$saved"
+sed -e 's/^READINGS_BACKEND=.*/READINGS_BACKEND=mariadb/' \
+    -e 's/^R2_ENDPOINT=.*/R2_ENDPOINT=/' -e 's/^R2_BUCKET=.*/R2_BUCKET=/' \
+    -e 's/^R2_ACCESS_KEY_ID=.*/R2_ACCESS_KEY_ID=/' -e 's/^R2_SECRET_ACCESS_KEY=.*/R2_SECRET_ACCESS_KEY=/' \
+    .env > "$candidate"
+chmod 0600 "$candidate"
+
+# Keep the public tunnel closed until MariaDB has been checked. A failed
+# restore or candidate startup can then restart the old backend without
+# losing writes accepted by the new backend during validation.
+paused=true
+"${compose[@]}" stop cloudflared
+stopped=true
+"${compose[@]}" stop api
+"${compose[@]}" run --rm --no-deps -T api restore-readings
+/usr/local/sbin/yukimiru-backup-mariadb
+
+candidate_compose=(docker compose --env-file "$candidate" -f compose.yaml)
+"${candidate_compose[@]}" up -d --wait api
+curl -fsS --max-time 10 -H 'Host: api.yukimiru.iy0306.com' 'http://127.0.0.1:8080/healthz' >/dev/null
+curl -fsS --max-time 10 -D "$headers" -o "$body" -H 'Host: api.yukimiru.iy0306.com' 'http://127.0.0.1:8080/api/v1/history?device_id=roof-01&source=measured&sync=1&revision='
+grep -qi '^X-Yukimiru-History-Backend: mariadb' "$headers"
+python3 - "$body" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as stream:
+    result = json.load(stream)
+assert result['sync'] is True and len(result['entries']) > 0
+print(f"MariaDB history verified: {len(result['entries'])} recent measured readings")
+PY
+
+# Set up the daily backup before exposing the new storage backend publicly.
+install -m 0644 "$source_dir/yukimiru-mariadb-backup.service" /etc/systemd/system/yukimiru-mariadb-backup.service
+install -m 0644 "$source_dir/yukimiru-mariadb-backup.timer" /etc/systemd/system/yukimiru-mariadb-backup.timer
+systemctl daemon-reload
+systemctl enable --now yukimiru-mariadb-backup.timer
+mv -f -- "$candidate" .env
+committed=true
+"${compose[@]}" up -d --wait cloudflared
+paused=false
+# R2 retains the source observations and its backups. Its snapshot job is
+# independent of the MariaDB backup and can be re-enabled if needed.
+for timer in yukimiru-r2-backup.timer yukimiru-r2-check.timer; do
+    if grep -q "$timer" < <(systemctl list-unit-files "$timer" --no-legend); then
+        systemctl disable --now "$timer"
+    fi
+done
+printf 'MariaDB is active. Previous environment retained at %s.\n' "$saved"
