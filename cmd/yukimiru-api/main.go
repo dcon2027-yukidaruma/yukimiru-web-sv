@@ -105,17 +105,18 @@ func run() (runError error) {
 		defer redisClient.Close()
 		cache = api.RedisCache{Client: redisClient}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	serverAPI := api.Server{
 		Store: api.MariaStore{DB: db}, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
 		IngestToken: os.Getenv("INGEST_TOKEN"), Now: time.Now, Reporter: reporting,
+		StreamDone: ctx.Done(),
 	}
 	server := &http.Server{
 		Addr: env("LISTEN_ADDR", ":8080"), Handler: serverAPI.Handler(),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,
 		IdleTimeout: 60 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	done := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "address", server.Addr)

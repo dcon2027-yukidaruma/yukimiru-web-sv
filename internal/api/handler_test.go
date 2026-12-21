@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,10 +86,10 @@ func (panicStore) Ping(context.Context) error {
 	panic("handler panic")
 }
 
-type reporter struct{ errors, requests int }
+type reporter struct{ errors, requests atomic.Int32 }
 
-func (r *reporter) Error(error)                        { r.errors++ }
-func (r *reporter) Request(string, int, time.Duration) { r.requests++ }
+func (r *reporter) Error(error)                        { r.errors.Add(1) }
+func (r *reporter) Request(string, int, time.Duration) { r.requests.Add(1) }
 
 type exchange func(*http.Request) (*http.Response, error)
 
@@ -284,7 +285,7 @@ func TestUnitContract(t *testing.T) {
 	contract(t, send, "unit")
 	store.err = errors.New("storage lost")
 	failureContract(t, send, "unit")
-	if server.Reporter.(*reporter).errors != 3 {
+	if server.Reporter.(*reporter).errors.Load() != 3 {
 		t.Fatal("errors not reported")
 	}
 	panicContract(t, recorderExchange(apiServer(panicStore{}, cache).Handler()))

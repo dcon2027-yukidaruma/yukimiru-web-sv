@@ -27,13 +27,17 @@ type Server struct {
 	IngestToken string
 	Now         func() time.Time
 	Reporter    Reporter
+	StreamDone  <-chan struct{}
+	eventsHub   *eventHub
 }
 
 func (server Server) Handler() http.Handler {
+	server.eventsHub = newEventHub()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("POST /api/v1/readings", server.ingest)
 	mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
+	mux.HandleFunc("GET /api/v1/events", server.events)
 	return server.middleware(mux)
 }
 
@@ -79,6 +83,10 @@ type statusWriter struct {
 	http.ResponseWriter
 	status    int
 	committed bool
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -160,10 +168,11 @@ func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
 		server.internalError(w, err)
 		return
 	}
+	server.eventsHub.notify(selection{device: sample.DeviceID, source: sample.Source})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
+func requestedSelection(r *http.Request) selection {
 	device, source := r.URL.Query().Get("device_id"), r.URL.Query().Get("source")
 	if device == "" {
 		device = defaultDevice
@@ -171,17 +180,22 @@ func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	if source == "" {
 		source = SourceSimulation
 	}
-	if err := validateSelection(device, source); err != nil {
+	return selection{device: device, source: source}
+}
+
+func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	current := requestedSelection(r)
+	if err := validateSelection(current.device, current.source); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	samples, err := server.Store.History(r.Context(), device, source)
+	samples, err := server.Store.History(r.Context(), current.device, current.source)
 	if err != nil {
 		server.internalError(w, err)
 		return
 	}
 	now := server.Now()
-	dashboard := buildDashboard(device, source, samples, now)
+	dashboard := buildDashboard(current.device, current.source, samples, now)
 	dashboard.Candidates = cachedCandidates(r.Context(), server.Cache, dashboard, now)
 	writeJSON(w, http.StatusOK, dashboard)
 }
