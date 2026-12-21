@@ -54,6 +54,12 @@ services:
       REDIS_URL: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required}@redis:6379/0"
       CORS_ORIGINS: https://yukimiru.iy0306.com
       INGEST_TOKEN: "${INGEST_TOKEN:?INGEST_TOKEN required}"
+      R2_ENDPOINT: "${R2_ENDPOINT:-}"
+      R2_BUCKET: "${R2_BUCKET:-}"
+      R2_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:-}"
+      R2_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:-}"
+      REALTIME_APP_ID: "${REALTIME_APP_ID:-}"
+      REALTIME_APP_SECRET: "${REALTIME_APP_SECRET:-}"
       SENTRY_DSN: "${SENTRY_DSN:-}"
       DD_ENV: production
       DD_SERVICE: yukimiru-api

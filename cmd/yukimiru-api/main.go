@@ -16,6 +16,7 @@ import (
 
 	"github.com/DataDog/datadog-go/v5/statsd"
 	"github.com/dcon2027-yukidaruma/yukimiru-web-sv/internal/api"
+	"github.com/dcon2027-yukidaruma/yukimiru-web-sv/internal/cloudflare"
 	"github.com/getsentry/sentry-go"
 	"github.com/go-sql-driver/mysql"
 	"github.com/redis/go-redis/v9"
@@ -46,6 +47,62 @@ func env(name, fallback string) string {
 	return fallback
 }
 
+func openMaria() (*sql.DB, error) {
+	cfg, err := mysql.ParseDSN(os.Getenv("DATABASE_DSN"))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.DBName == "" {
+		return nil, errors.New("DATABASE_DSN must define a MariaDB database")
+	}
+	cfg.ParseTime = true
+	cfg.Loc = time.UTC
+	cfg.Timeout = 5 * time.Second
+	cfg.ReadTimeout = 10 * time.Second
+	cfg.WriteTimeout = 10 * time.Second
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	return db, nil
+}
+
+func configuredR2() (*cloudflare.R2Store, error) {
+	endpoint, bucket := os.Getenv("R2_ENDPOINT"), os.Getenv("R2_BUCKET")
+	accessKey, secretKey := os.Getenv("R2_ACCESS_KEY_ID"), os.Getenv("R2_SECRET_ACCESS_KEY")
+	if endpoint == "" && bucket == "" && accessKey == "" && secretKey == "" {
+		return nil, nil
+	}
+	if endpoint == "" || bucket == "" || accessKey == "" || secretKey == "" {
+		return nil, errors.New("all four R2 settings are required")
+	}
+	return cloudflare.NewR2Store(endpoint, bucket, accessKey, secretKey), nil
+}
+
+func migrate(ctx context.Context) error {
+	target, err := configuredR2()
+	if err != nil {
+		return err
+	}
+	if target == nil {
+		return errors.New("R2 configuration is required for migration")
+	}
+	db, err := openMaria()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	count, err := cloudflare.MigrateReadings(ctx, api.MariaStore{DB: db}, target)
+	if err != nil {
+		return fmt.Errorf("migration stopped after %d rows: %w", count, err)
+	}
+	slog.Info("R2 migration completed", "rows", count)
+	return nil
+}
+
 func run() (runError error) {
 	if err := sentry.Init(sentry.ClientOptions{
 		Dsn: os.Getenv("SENTRY_DSN"), Environment: env("DD_ENV", "development"),
@@ -71,26 +128,21 @@ func run() (runError error) {
 		reporting.metrics = metrics
 	}
 
-	cfg, err := mysql.ParseDSN(os.Getenv("DATABASE_DSN"))
+	r2, err := configuredR2()
 	if err != nil {
 		return err
 	}
-	if cfg.DBName == "" {
-		return errors.New("DATABASE_DSN must define a MariaDB database")
+	var store api.Store
+	if r2 != nil {
+		store = r2
+	} else {
+		db, err := openMaria()
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		store = api.MariaStore{DB: db}
 	}
-	cfg.ParseTime = true
-	cfg.Loc = time.UTC
-	cfg.Timeout = 5 * time.Second
-	cfg.ReadTimeout = 10 * time.Second
-	cfg.WriteTimeout = 10 * time.Second
-	db, err := sql.Open("mysql", cfg.FormatDSN())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(10)
-	db.SetMaxIdleConns(5)
-	db.SetConnMaxLifetime(5 * time.Minute)
 
 	var cache api.CandidateCache
 	if addr := os.Getenv("REDIS_URL"); addr != "" {
@@ -108,13 +160,22 @@ func run() (runError error) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	serverAPI := api.Server{
-		Store: api.MariaStore{DB: db}, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
+		Store: store, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
 		IngestToken: os.Getenv("INGEST_TOKEN"), Now: time.Now, Reporter: reporting,
 		StreamDone: ctx.Done(), Weather: api.NewWeatherService(),
 	}
+	appID, appSecret := os.Getenv("REALTIME_APP_ID"), os.Getenv("REALTIME_APP_SECRET")
+	if appID != "" || appSecret != "" {
+		if appID == "" || appSecret == "" {
+			return errors.New("Realtime App ID and Secret are both required")
+		}
+		realtime := cloudflare.NewRealtime(appID, appSecret)
+		serverAPI.Realtime = realtime
+		go realtime.Run(ctx)
+	}
 	server := &http.Server{
 		Addr: env("LISTEN_ADDR", ":8080"), Handler: serverAPI.Handler(),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Second,
 		IdleTimeout: 60 * time.Second,
 	}
 	done := make(chan error, 1)
@@ -133,7 +194,15 @@ func run() (runError error) {
 }
 
 func main() {
-	if err := run(); err != nil {
+	var err error
+	if len(os.Args) == 2 && os.Args[1] == "migrate-readings" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		err = migrate(ctx)
+	} else {
+		err = run()
+	}
+	if err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}

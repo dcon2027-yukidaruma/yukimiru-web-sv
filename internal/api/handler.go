@@ -29,7 +29,11 @@ type Server struct {
 	Now         func() time.Time
 	Reporter    Reporter
 	StreamDone  <-chan struct{}
-	eventsHub   *eventHub
+	Realtime    interface {
+		http.Handler
+		Publish(Dashboard)
+	}
+	eventsHub *eventHub
 }
 
 func (server Server) Handler() http.Handler {
@@ -40,6 +44,9 @@ func (server Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
 	mux.HandleFunc("GET /api/v1/events", server.events)
 	mux.HandleFunc("GET /api/v1/weather", server.weather)
+	if server.Realtime != nil {
+		mux.Handle("POST /api/v1/realtime/", server.Realtime)
+	}
 	return server.middleware(mux)
 }
 
@@ -171,6 +178,12 @@ func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server.eventsHub.notify(selection{device: sample.DeviceID, source: sample.Source})
+	if server.Realtime != nil {
+		now := server.Now()
+		update := buildDashboard(sample.DeviceID, sample.Source, []Sample{sample}, now)
+		update.Candidates = candidates(update, now)
+		server.Realtime.Publish(update)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

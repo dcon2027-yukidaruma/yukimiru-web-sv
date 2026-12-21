@@ -20,6 +20,7 @@ define coverage
 endef
 
 test-unit:
+	go test -race ./internal/cloudflare
 	$(call coverage,unit,^TestUnit)
 
 test-integration:

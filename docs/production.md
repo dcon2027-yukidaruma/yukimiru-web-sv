@@ -10,13 +10,48 @@ flowchart LR
     Worker -->|"HTTPS API"| Tunnel["Cloudflare Tunnel"]
     Tunnel --> Traefik["Traefik"]
     Traefik --> API["Go API"]
-    API --> DB[("MariaDB")]
+    API -->|"計測履歴の保存・取得"| ReadingsR2["R2 / 計測データ"]
+    API -->|"WebRTC DataChannel"| SFU["Cloudflare Realtime SFU"]
+    SFU -->|"WebRTC DataChannel"| Browser
+    DB[("既存MariaDB")] -->|"初回移行"| ReadingsR2
     API --> Cache[("Redis")]
     API --> Datadog["Datadog Agent"]
     API --> Sentry["Sentry"]
 ```
 
 本番APIの公開先は`https://api.yukimiru.iy0306.com`です。リクエストをTraefikで受け付け、Go APIに転送します。MariaDB、Redis、Datadog Agentのポートはホストに公開しません。Raspberry Piからの書き込みにはデータの不正混入を防ぐため、別途共有トークンを設定します。
+
+## 計測履歴のR2移行とリアルタイム配信
+
+Cloudflareで計測専用の非公開R2バケット`yukimiru-readings`と、Realtime SFUアプリ`yukimiru`を作成します。R2のS3 APIトークンには対象バケットのObject Read & Write権限を付与します。SFU App SecretはAPIサーバーで管理します。
+
+Ansibleの暗号化されたシークレットファイルに以下の設定を追加します。
+
+| 設定 | 値 |
+| --- | --- |
+| `r2_endpoint` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
+| `r2_bucket` | `yukimiru-readings` |
+| `r2_access_key_id` | R2のアクセスキーID |
+| `r2_secret_access_key` | R2のシークレットアクセスキー |
+| `realtime_app_id` | Realtime SFUのApp ID |
+| `realtime_app_secret` | Realtime SFUのApp Secret |
+
+最初に、この機能を含むAPIイメージをMariaDBの設定で配備しておきます。その後、通常のリリース操作を一時停止し、R2とSFUの設定を追加したシークレットファイルを使って次のAnsibleコマンドを実行します。
+
+```bash
+.venv/bin/ansible-playbook -i ansible/inventory.local.yml ansible/deploy.yml \
+  -e @ansible/secrets.local.yml \
+  -e api_image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv@sha256:IMAGE_DIGEST \
+  -e r2_migrate_readings=true
+```
+
+プレイブックはリリースタイマーを停止し、MariaDBをバックアップした上で計測APIを停止します。新しいイメージの`migrate-readings`コマンドがMariaDBの全行をR2へコピーし、成功後にAPIを起動します。移行中にRaspberry Piが送れなかった観測結果は端末の送信キューから再送されます。コピーは冪等であり、中断後も同じコマンドで再実行できます。内容が異なる既存オブジェクトがある場合は409相当の競合として移行を停止します。
+
+移行成功後は履歴と最新データのどちらもR2から取得します。以後の通常デプロイでは`r2_migrate_readings`の指定は不要です。配備イメージは必ずR2対応版を使用します。R2に新しいデータが入った後にMariaDBへ切り戻す場合は、先にR2の新規データを同期する必要があります。
+
+R2の4項目がすべて未設定の場合は既存のMariaDBストアを使用します。ローカル開発・既存テストに利用できます。SFUの設定がある場合にリアルタイム配信が有効になり、SFUへの接続が失敗しても受信済みデータの永続化は継続します。
+
+参考資料 [R2のS3互換API](https://developers.cloudflare.com/r2/api/s3/api/)・[Realtime SFUのDataChannels](https://developers.cloudflare.com/realtime/sfu/features/datachannels/)
 
 ## VMを準備する
 

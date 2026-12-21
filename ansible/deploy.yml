@@ -8,6 +8,7 @@
     operation: deploy
     api_local_build: false
     enable_pull_release: true
+    r2_migrate_readings: false
     compose_files: "{{ ['-f', 'compose.yaml'] + (['-f', 'compose.direct.yaml'] if public_mode == 'direct' else []) }}"
     compose_command: "{{ ['docker', 'compose'] + compose_files }}"
   tasks:
@@ -24,6 +25,8 @@
           - ingest_token is match('^[A-Za-z0-9_~-]{32,}$')
           - public_mode != 'tunnel' or cloudflare_tunnel_token | default('') | length > 0
           - public_mode != 'direct' or acme_email | default('') | length > 0
+          - not (r2_migrate_readings | bool) or operation == 'deploy'
+          - not (r2_migrate_readings | bool) or (r2_endpoint | default('') | length > 0 and r2_bucket | default('') | length > 0 and r2_access_key_id | default('') | length > 0 and r2_secret_access_key | default('') | length > 0)
         fail_msg: "Check the deployment variables and required secrets."
       no_log: true
 
@@ -44,6 +47,29 @@
         name: docker
         state: started
         enabled: true
+
+    - name: Pause release polling before migrating readings
+      when: r2_migrate_readings | bool
+      block:
+        - name: Check for the installed release timer
+          ansible.builtin.stat:
+            path: /etc/systemd/system/yukimiru-release.timer
+          register: release_timer
+        - name: Stop the release timer
+          ansible.builtin.systemd_service:
+            name: yukimiru-release.timer
+            state: stopped
+            enabled: false
+          when: release_timer.stat.exists
+        - name: Wait for an active release to finish
+          ansible.builtin.command: systemctl is-active yukimiru-release.service
+          register: active_release
+          changed_when: false
+          failed_when: false
+          until: active_release.stdout in ['inactive', 'failed', 'unknown']
+          retries: 180
+          delay: 5
+          when: release_timer.stat.exists
 
     - name: Create protected deployment directories
       ansible.builtin.file:
@@ -165,6 +191,21 @@
             chdir: "{{ deploy_directory }}"
           when: not api_local_build | bool
           changed_when: false
+
+        - name: Migrate all readings to R2 before enabling the new store
+          when: r2_migrate_readings | bool
+          block:
+            - name: Stop old ingestion while copying history
+              ansible.builtin.command:
+                argv: "{{ compose_command + ['stop', 'api'] }}"
+                chdir: "{{ deploy_directory }}"
+              changed_when: true
+            - name: Copy MariaDB readings to R2
+              ansible.builtin.command:
+                argv: "{{ compose_command + ['run', '--rm', '--no-deps', '-T', 'api', 'migrate-readings'] }}"
+                chdir: "{{ deploy_directory }}"
+              changed_when: true
+
 
         - name: Start application and reverse proxy
           ansible.builtin.command:

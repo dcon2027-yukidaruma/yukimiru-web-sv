@@ -35,7 +35,9 @@
 - センサー状態は`ok`、`read_error`、`disconnected`、`not_connected`、`miswired`、`wiring_error`、`uncalibrated`、`missing`を受け付けます。失敗時の`values`は破棄します。既知のセンサーの`ok`の値に範囲外・欠測があれば`read_error`として記録します。
 - 送信時刻・機器ID・データ種別が同じデータの再送は冪等です。同じ識別子で異なる値を送ると409を返します。
 
-成功時は200と`{"status":"ok"}`を返します。400は形式不正（256 KiBを超える場合を含みます）、401は送信トークン不一致、409は再送時の内容不一致、415はContent-Type不正、503はデータベース障害です。
+成功時は200と`{"status":"ok"}`を返します。400は形式不正（256 KiBを超える場合を含みます）、401は送信トークン不一致、409は再送時の内容不一致、415はContent-Type不正、503はストレージ障害です。
+
+R2設定時は、正規化した計測結果ごとにJSONオブジェクトを保存します。キーは`readings/v1/<source>/<base64url(device_id)>/<逆順UTCマイクロ秒>.json`です。条件付き書き込み（`If-None-Match: *`）により、同一キーの再送による上書きを防ぎます。R2に保存できたときのみ200を返し、その後リアルタイム配信の対象とします。
 
 ## ダッシュボード
 
@@ -54,6 +56,20 @@
 `sensor_states`は`ok`、`uncalibrated`、`not_connected`、`read_error`、`missing`のいずれかです。HX711のcounts、ADS1115の電圧・counts、超音波の距離は未校正です。積雪荷重や積雪深への変換には校正が必要です。欠測時に過去の値を最新値に差し替える処理はありません。
 
 ## ダッシュボードの自動更新
+
+Realtime SFUの設定時は、WebRTC DataChannelで受信した計測結果をブラウザーの表示に反映します。`readings-measured`と`readings-simulation`のチャンネルで種別を分離します。Go APIがSFUへの公開側接続を管理し、ブラウザーはSFUに購読側として接続します。
+
+シグナリングでは以下のPOST APIを順番に使用します。秘密鍵はAPIサーバーに保管します。
+
+| API | リクエスト | レスポンス |
+| --- | --- | --- |
+| `/api/v1/realtime/session` | `source` | `token`、`sessionDescription`（offer） |
+| `/api/v1/realtime/answer` | `token`、`sessionDescription`（answer） | `ok` |
+| `/api/v1/realtime/channel` | `token`（WebRTC接続確立後） | `channelId` |
+
+WebRTCのチャンネル確立後、ブラウザーは`ready`を送信します。受信メッセージは最新の計測結果・センサー状態・候補を含むダッシュボード形式のJSONです。`history`は空配列となり、過去の計測結果はダッシュボードAPIから取得します。接続中は10秒間隔の`heartbeat`で配信経路を監視し、再接続時と1分ごとにR2の履歴と同期します。16 KiBを超えるメッセージを受信対象とする場合は`refresh`を送り、ダッシュボードAPIで取得します。
+
+SFUへの接続が確立していない場合、以下のSSEまたは定期取得に切り替わります。
 
 `GET /api/v1/events?device_id=roof-01&source=simulation`はServer-Sent Events（SSE）による更新通知です。ダッシュボードと同様、機器IDとデータ種別を指定します。ブラウザーの`EventSource`で購読できます。
 
@@ -105,11 +121,11 @@ APIサーバーのメモリに予報を30分間キャッシュします。取得
 
 将来はこの判断処理を気象予報とDL推論の出力に差し替えます。実際の除雪の安全性や作業可否は保証しません。
 
-Redisにはデータ種別、日本時間の日付、最新値の鮮度、温湿度の有効性に対応する試作候補リストを15分間キャッシュします。計測結果自体は毎回MariaDBから読み出します。Redisが停止していても候補を計算できます。
+Redisにはデータ種別、日本時間の日付、最新値の鮮度、温湿度の有効性に対応する試作候補リストを15分間キャッシュします。計測結果の履歴はR2（未設定の開発環境ではMariaDB）から読み出します。Redisが停止していても候補を計算できます。
 
 ## ヘルスチェック
 
-`GET /healthz`はMariaDBへ疎通できると200を返します。疎通できない場合は503です。
+`GET /healthz`は使用している計測ストレージへ疎通できると200を返します。疎通できない場合は503です。R2の疎通確認は成功結果を30秒間キャッシュします。
 
 ## テスト
 
