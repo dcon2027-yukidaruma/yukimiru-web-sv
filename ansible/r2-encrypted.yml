@@ -30,12 +30,17 @@
       ansible.builtin.command:
         cmd: age-keygen -o /etc/yukimiru-r2/keys/identity
         creates: /etc/yukimiru-r2/keys/identity
+      register: identity_creation
       no_log: true
     - name: Read local public recipient
       ansible.builtin.command: age-keygen -y /etc/yukimiru-r2/keys/identity
+      # Read-only. The public key is needed for an accurate dry-run diff.
+      check_mode: false
+      when: not ansible_check_mode or not identity_creation.changed
       register: local_recipient
       changed_when: false
     - name: Configure both recovery recipients
+      when: local_recipient is not skipped
       ansible.builtin.copy:
         dest: /etc/yukimiru-r2/recipients
         content: |
@@ -46,7 +51,9 @@
       ansible.builtin.command:
         argv: [/opt/openssh-10.6p2/bin/ssh-keygen, -q, -t, mldsa44-ed25519, -N, '', -f, /etc/yukimiru-r2/keys/sender]
         creates: /etc/yukimiru-r2/keys/sender
+      register: sender_creation
     - name: Read sender public key
+      when: not ansible_check_mode or not sender_creation.changed
       ansible.builtin.slurp:
         src: /etc/yukimiru-r2/keys/sender.pub
       register: sender
@@ -92,6 +99,7 @@
         owner: root
         mode: "0755"
     - name: Allow only this sender, origin and command
+      when: hostvars['yukimiru-production'].sender is not skipped
       ansible.builtin.copy:
         dest: /var/lib/yukimiru-r2-receiver/.ssh/authorized_keys
         owner: root
