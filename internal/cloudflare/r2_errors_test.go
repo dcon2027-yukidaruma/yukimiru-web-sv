@@ -105,6 +105,15 @@ func TestR2ClientFailureAndRecovery(t *testing.T) {
 	if probes.Load() != 2 {
 		t.Fatalf("only a healthy probe should be cached, got %d requests", probes.Load())
 	}
+	store.lastHealthy = time.Now().Add(-time.Minute)
+	if err := store.Ping(ctx); err != nil || probes.Load() != 2 {
+		t.Fatalf("expected cached healthy probe after one minute, requests=%d err=%v", probes.Load(), err)
+	}
+	store.lastHealthy = time.Now().Add(-healthProbeInterval)
+	assertDenied(store.Ping(ctx))
+	if probes.Load() != 3 {
+		t.Fatalf("expected fresh probe after five minutes, requests=%d", probes.Load())
+	}
 	assertDenied(store.Save(ctx, sample))
 	assertDenied(store.Save(ctx, reading(sample.ObservedAt, api.SourceSimulation)))
 	if reads.Load() != 1 {
