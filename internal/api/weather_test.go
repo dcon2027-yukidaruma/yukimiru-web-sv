@@ -23,7 +23,25 @@ func weatherFixture(now time.Time) openMeteoResponse {
 			"time": "iso8601", "weather_code": "wmo code", "temperature_2m_min": "°C",
 			"temperature_2m_max": "°C", "snowfall_sum": "cm", "precipitation_probability_max": "%", "wind_gusts_10m_max": "m/s",
 		},
+		CurrentUnits: map[string]string{"time": "iso8601", "weather_code": "wmo code", "temperature_2m": "°C", "wind_speed_10m": "m/s", "wind_gusts_10m": "m/s"},
+		HourlyUnits:  map[string]string{"time": "iso8601", "weather_code": "wmo code", "temperature_2m": "°C", "snowfall": "cm", "precipitation_probability": "%", "wind_gusts_10m": "m/s"},
 	}
+	fixture.Current.Time = now.In(jst).Truncate(15 * time.Minute).Format(weatherDateTime)
+	fixture.Current.WeatherCode = pointer(73)
+	fixture.Current.Temperature = pointer(-2.5)
+	fixture.Current.WindSpeed = pointer(4.2)
+	local := now.In(jst)
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, jst)
+	for i := range weatherDayCount * weatherHourCount {
+		fixture.Hourly.Times = append(fixture.Hourly.Times, midnight.Add(time.Duration(i)*time.Hour).Format(weatherDateTime))
+		fixture.Hourly.WeatherCode = append(fixture.Hourly.WeatherCode, pointer(73))
+		fixture.Hourly.Temperature = append(fixture.Hourly.Temperature, pointer(-2.5))
+		fixture.Hourly.Snowfall = append(fixture.Hourly.Snowfall, pointer(0.8))
+		fixture.Hourly.PrecipitationProbability = append(fixture.Hourly.PrecipitationProbability, pointer(80.0))
+		fixture.Hourly.WindGust = append(fixture.Hourly.WindGust, pointer(6.2))
+	}
+	fixture.Hourly.Snowfall[3] = pointer(0.0)
+	fixture.Hourly.PrecipitationProbability[4] = nil
 	for i := range weatherDayCount {
 		fixture.Daily.Dates = append(fixture.Daily.Dates, now.In(jst).AddDate(0, 0, i).Format(weatherDate))
 		fixture.Daily.WeatherCode = append(fixture.Daily.WeatherCode, pointer(73))
@@ -44,9 +62,14 @@ func weatherFixture(now time.Time) openMeteoResponse {
 func TestUnitWeatherParse(t *testing.T) {
 	valid := weatherFixture(testNow)
 	body, _ := json.Marshal(valid)
-	days, err := parseWeather(body, testNow)
+	forecast, err := parseWeather(body, testNow)
+	days := forecast.Days
 	if err != nil || len(days) != 7 || days[0].Date != "2026-12-22" || *days[0].SnowfallCM != 8.4 || days[1].WeatherCode != nil || days[1].TemperatureMinC != nil || *days[1].SnowfallCM != 0 || days[1].PrecipitationProbabilityPercent != nil {
 		t.Fatalf("forecast values: %+v, error: %v", days, err)
+	}
+	if forecast.Current == nil || *forecast.Current.TemperatureC != -2.5 || forecast.Current.WindGustMS != nil ||
+		len(forecast.Hours) != weatherDayCount*weatherHourCount || *forecast.Hours[3].SnowfallCM != 0 || forecast.Hours[4].PrecipitationProbabilityPercent != nil {
+		t.Fatal("current or hourly fixture values were not preserved")
 	}
 	for name, mutate := range map[string]func(*openMeteoResponse){
 		"timezone":              func(v *openMeteoResponse) { v.Timezone = "UTC" },
@@ -65,6 +88,14 @@ func TestUnitWeatherParse(t *testing.T) {
 		"negative probability":  func(v *openMeteoResponse) { v.Daily.PrecipitationProbability[0] = pointer(-1.0) },
 		"negative gust":         func(v *openMeteoResponse) { v.Daily.WindGust[0] = pointer(-0.1) },
 		"invalid code":          func(v *openMeteoResponse) { v.Daily.WeatherCode[0] = pointer(100) },
+		"current unit":          func(v *openMeteoResponse) { v.CurrentUnits["wind_speed_10m"] = "km/h" },
+		"current time":          func(v *openMeteoResponse) { v.Current.Time = "2026-12-20T00:00" },
+		"current wind":          func(v *openMeteoResponse) { v.Current.WindSpeed = pointer(-1.0) },
+		"hourly unit":           func(v *openMeteoResponse) { v.HourlyUnits["snowfall"] = "mm" },
+		"missing hour":          func(v *openMeteoResponse) { v.Hourly.Temperature = v.Hourly.Temperature[1:] },
+		"duplicate hour":        func(v *openMeteoResponse) { v.Hourly.Times[2] = v.Hourly.Times[1] },
+		"hourly snowfall":       func(v *openMeteoResponse) { v.Hourly.Snowfall[2] = pointer(-1.0) },
+		"hourly probability":    func(v *openMeteoResponse) { v.Hourly.PrecipitationProbability[2] = pointer(101.0) },
 		"missing values": func(v *openMeteoResponse) {
 			v.Daily.WeatherCode = make([]*int, weatherDayCount)
 			v.Daily.TemperatureMin = make([]*float64, weatherDayCount)
@@ -109,6 +140,13 @@ func weatherAt(t *testing.T, send exchange, status string, dayCount int) Weather
 	if (result.FetchedAt == nil) != (status == "unavailable") || result.Days == nil {
 		t.Fatalf("invalid forecast timestamp/days: %s", body)
 	}
+	if status == "unavailable" {
+		if result.Current != nil || result.Hours == nil || len(result.Hours) != 0 {
+			t.Fatal("unavailable response includes weather values")
+		}
+	} else if result.Current == nil || len(result.Hours) != weatherHourCount {
+		t.Fatal("missing current or hourly weather")
+	}
 	return result
 }
 
@@ -124,7 +162,7 @@ func weatherContract(t *testing.T, server Server, useTCP bool) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		q := r.URL.Query()
-		if q.Get("latitude") != "37.45" || q.Get("longitude") != "138.85" || q.Get("timezone") != "Asia/Tokyo" || q.Get("forecast_days") != "7" || q.Get("wind_speed_unit") != "ms" || q.Get("temperature_unit") != "celsius" || !strings.Contains(q.Get("daily"), "snowfall_sum") {
+		if q.Get("latitude") != "37.45" || q.Get("longitude") != "138.85" || q.Get("timezone") != "Asia/Tokyo" || q.Get("forecast_days") != "7" || q.Get("wind_speed_unit") != "ms" || q.Get("temperature_unit") != "celsius" || !strings.Contains(q.Get("daily"), "snowfall_sum") || !strings.Contains(q.Get("hourly"), "snowfall") || !strings.Contains(q.Get("current"), "temperature_2m") {
 			t.Error("invalid request to forecast provider", r.URL)
 		}
 		if unavailable.Load() {
@@ -162,6 +200,9 @@ func weatherContract(t *testing.T, server Server, useTCP bool) {
 	if !fresh.FetchedAt.Equal(server.Now()) || fresh.Days[0].Date != "2026-12-22" || *fresh.Days[0].WeatherCode != 73 || *fresh.Days[0].SnowfallCM != 8.4 || *fresh.Days[1].SnowfallCM != 0 || fresh.Days[1].WeatherCode != nil {
 		t.Fatal("fixture forecast values were not preserved")
 	}
+	if !fresh.Hours[0].Time.Equal(testNow.Add(time.Hour)) || !fresh.Hours[23].Time.Equal(testNow.Add(24*time.Hour)) {
+		t.Fatal("hours do not start at the current time period")
+	}
 	weatherAt(t, send, "fresh", 7)
 	if calls.Load() != 2 {
 		t.Fatal("fresh forecast not cached")
@@ -182,6 +223,9 @@ func weatherContract(t *testing.T, server Server, useTCP bool) {
 	stale = weatherAt(t, send, "stale", 6)
 	if stale.Days[0].Date != "2026-12-23" {
 		t.Fatal("past day was retained after rollover")
+	}
+	if !stale.Hours[0].Time.Equal(server.Now().Add(time.Hour)) || !stale.Hours[23].Time.Equal(server.Now().Add(24*time.Hour)) {
+		t.Fatal("stale forecast hours were not advanced")
 	}
 	clock.Store(testNow.Add(26 * time.Hour).Unix())
 	weatherAt(t, send, "unavailable", 0)
