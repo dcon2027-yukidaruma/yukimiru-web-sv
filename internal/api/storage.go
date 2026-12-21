@@ -112,7 +112,7 @@ func cachedCandidates(ctx context.Context, cache CandidateCache, dashboard Dashb
 	}
 	// Derived candidates depend on source, local calendar day, freshness and
 	// the availability of temperature/humidity. Sensor history always uses SQL.
-	key := fmt.Sprintf("yukimiru:candidates:v1:%s:%s:%t:%s", dashboard.Source, now.In(jst).Format("2006-01-02"), dashboard.Stale, dashboard.SensorStates["am2302"])
+	key := fmt.Sprintf("yukimiru:candidates:v2:%s:%s:%t:%s", dashboard.Source, now.In(jst).Format("2006-01-02"), dashboard.Stale, dashboard.SensorStates["am2302"])
 	if result, err := cache.Get(ctx, key); err == nil && len(result) == 7 {
 		return result
 	}

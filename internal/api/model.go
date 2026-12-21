@@ -190,8 +190,8 @@ func buildDashboard(device, source string, samples []Sample, now time.Time) Dash
 	return dashboard
 }
 
-// candidates contains an illustrative weather scenario only. The implementation
-// has no real forecast or calibrated roof-snow data.
+// candidates contains an illustrative weather scenario only. The separate real
+// forecast endpoint cannot establish removal candidates without calibrated roof-snow data.
 func candidates(dashboard Dashboard, now time.Time) []Candidate {
 	result := make([]Candidate, 0, 7)
 	demo := dashboard.Source == SourceSimulation && !dashboard.Stale && dashboard.SensorStates["am2302"] == "ok"
@@ -200,7 +200,7 @@ func candidates(dashboard Dashboard, now time.Time) []Candidate {
 			Date:        now.In(jst).AddDate(0, 0, day).Format("2006-01-02"),
 			Status:      "unavailable",
 			Source:      "none",
-			Reason:      "実際の気象予報・校正済み屋根雪データが取得できていないため、判定できません。",
+			Reason:      "校正済み屋根雪データが取得できていないため、判定できません。",
 			Uncertainty: "降雪・屋根雪の状態や作業の安全性は評価できていません。",
 		}
 		if demo {
