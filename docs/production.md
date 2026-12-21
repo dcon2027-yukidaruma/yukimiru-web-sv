@@ -4,10 +4,10 @@
 
 ```mermaid
 flowchart LR
-    Pi["Raspberry Pi"] -->|"定期送信・HTTPS"| CF["Cloudflare"]
-    Browser["Webブラウザー"] -->|"HTTPS"| R2["R2 / yukimiru.iy0306.com"]
-    Browser -->|"HTTPS API"| CF
-    CF --> Tunnel["Cloudflare Tunnel"]
+    Pi["Raspberry Pi"] -->|"定期送信・HTTPS"| Worker["Cloudflare Worker"]
+    Browser["Webブラウザー"] -->|"HTTPS"| Worker
+    Worker --> R2["R2 / 静的ファイル"]
+    Worker -->|"HTTPS API"| Tunnel["Cloudflare Tunnel"]
     Tunnel --> Traefik["Traefik"]
     Traefik --> API["Go API"]
     API --> DB[("MariaDB")]
@@ -48,12 +48,24 @@ VMにビルド済みのローカルイメージがある場合は、`-e api_imag
 
 ## Cloudflare Tunnel
 
-`public_mode: tunnel`を使います。CloudflareのZero TrustダッシュボードでRemotely-managed Tunnelを作り、公開ホスト名として`api.yukimiru.iy0306.com`を指定します。オリジンサービスは`http://traefik:8080`です。HTTP Host Headerの上書きが必要な場合も`api.yukimiru.iy0306.com`を指定します。
+`public_mode: tunnel`を使います。CloudflareのZero Trustダッシュボードでリモート管理のトンネル`yukimiru-api`を作成します。公開ホスト名とオリジンサービスを次のとおり設定します。
+
+| 項目 | 設定 |
+| --- | --- |
+| トンネルの公開ホスト名 | `api-yukimiru.iy0306.com` |
+| オリジンサービス | `http://traefik:8080` |
+| HTTP Host Header | `api.yukimiru.iy0306.com` |
+| APIの利用者向けホスト名 | `api.yukimiru.iy0306.com` |
+
+CloudflareのUniversal SSLは、通常のDNS設定ではゾーンの直下までを対象とします。二階層の`api.yukimiru.iy0306.com`を直接トンネルへ割り当てると、TLS接続が成立しませんでした。一次サブドメインのトンネルをオリジンに使い、フロントエンドのCloudflare Workerのカスタムドメインで`api.yukimiru.iy0306.com`を公開します。WorkerはAPIへのリクエストをキャッシュせず、HTTPメソッド、パス、クエリ、認可ヘッダー、リクエスト本文を転送します。APIのCORSでは`https://yukimiru.iy0306.com`を許可します。
+
+APIのクライアントは利用者向けのホスト名を使用してください。トンネルのオリジンへ直接アクセスした場合も、Go APIの書き込みトークン検証が適用されます。
 
 トンネルの資格情報を`cloudflare_tunnel_token`に設定してAnsibleを実行します。Traefikはホストのループバックアドレスでも待ち受け、VM内から疎通を確認できます。
 
 ```bash
 curl -f -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz
+curl -f https://api-yukimiru.iy0306.com/healthz
 curl -f https://api.yukimiru.iy0306.com/healthz
 ```
 
@@ -113,6 +125,7 @@ Datadog AgentをAPIと同じネットワークで起動し、アプリケーシ�
 ## 参考資料
 
 - [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+- [Universal SSLの制約](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/)
 - [Traefikの設定](https://doc.traefik.io/traefik/reference/dynamic-configuration/file/)
 - [Tailscale GitHub Action](https://tailscale.com/docs/integrations/github/github-action)
 - [Datadog AgentのDocker Compose設定](https://docs.datadoghq.com/containers/guide/compose-and-the-datadog-agent/)

@@ -76,6 +76,29 @@ cd ../yukimiru-web-sv
 ./scripts/demo.sh replay ../rpi-emulator/.micro-sd/<保存されたファイル名>.json
 ```
 
+## 本番サイトでの実演
+
+- [ユキミル](https://yukimiru.iy0306.com)
+- [APIのヘルスチェック](https://api.yukimiru.iy0306.com/healthz)
+
+実機の最新値は画面の実測モードで確認できます。シミュレーションの履歴は実測の履歴と分離して保存されます。シミュレーションの最新計測から10分以上たつと、試作の除雪候補日を判定できなくなる場合があります。
+
+本番のシミュレーションを更新するには、運用担当者が保護されたシークレット管理から本番書き込みトークンを`YUKIMIRU_INGEST_TOKEN`環境変数に設定してから、同じディレクトリに配置した`rpi-emulator`と`yukimiru-client`を使います。
+
+```sh
+cd yukimiru-client
+mkdir -p .demo
+../rpi-emulator/.venv/bin/rpi-emulator simulate --preset normal --json > .demo/readings.json
+uv run --locked yukimiru upload \
+  --api-url https://api.yukimiru.iy0306.com/api/v1/readings \
+  --device-id roof-01 \
+  --simulation-file .demo/readings.json \
+  --spool .demo/outbox.sqlite3
+unset YUKIMIRU_INGEST_TOKEN
+```
+
+トークンをターミナルのコマンド履歴、ドキュメント、チャットに貼り付けないでください。上の操作を実演の直前に行い、画面でシミュレーションモードへ切り替えて更新時刻と候補日を確認します。
+
 ## 停止と再開
 
 フロントエンドを実行しているターミナルでCtrl+Cを入力し、以下を実行します。
