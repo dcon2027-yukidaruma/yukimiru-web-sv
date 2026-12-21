@@ -141,11 +141,21 @@ func weatherAt(t *testing.T, send exchange, status string, dayCount int) Weather
 		t.Fatalf("invalid forecast timestamp/days: %s", body)
 	}
 	if status == "unavailable" {
-		if result.Current != nil || result.Hours == nil || len(result.Hours) != 0 {
+		if result.Current != nil || result.Hours == nil || len(result.Hours) != 0 || result.LaterHours == nil || len(result.LaterHours) != 0 {
 			t.Fatal("unavailable response includes weather values")
 		}
-	} else if result.Current == nil || len(result.Hours) != weatherHourCount {
+	} else if result.Current == nil || len(result.Hours) != weatherHourCount || len(result.LaterHours) == 0 {
 		t.Fatal("missing current or hourly weather")
+	}
+	if len(result.LaterHours) > 0 {
+		if !result.LaterHours[0].Time.Equal(result.Hours[len(result.Hours)-1].Time.Add(time.Hour)) {
+			t.Fatal("forecast is not continuous across the near and later hourly windows")
+		}
+		for i := 1; i < len(result.LaterHours); i++ {
+			if !result.LaterHours[i].Time.Equal(result.LaterHours[i-1].Time.Add(time.Hour)) {
+				t.Fatal("later forecast is not continuous")
+			}
+		}
 	}
 	return result
 }
@@ -203,6 +213,10 @@ func weatherContract(t *testing.T, server Server, useTCP bool) {
 	if !fresh.Hours[0].Time.Equal(testNow.Add(time.Hour)) || !fresh.Hours[23].Time.Equal(testNow.Add(24*time.Hour)) {
 		t.Fatal("hours do not start at the current time period")
 	}
+	if !fresh.LaterHours[0].Time.Equal(testNow.Add(25*time.Hour)) ||
+		fresh.LaterHours[len(fresh.LaterHours)-1].Time.Format(weatherDateTime) != "2026-12-28T23:00" {
+		t.Fatal("later forecast does not cover the remaining days")
+	}
 	weatherAt(t, send, "fresh", 7)
 	if calls.Load() != 2 {
 		t.Fatal("fresh forecast not cached")
@@ -226,6 +240,10 @@ func weatherContract(t *testing.T, server Server, useTCP bool) {
 	}
 	if !stale.Hours[0].Time.Equal(server.Now().Add(time.Hour)) || !stale.Hours[23].Time.Equal(server.Now().Add(24*time.Hour)) {
 		t.Fatal("stale forecast hours were not advanced")
+	}
+	if !stale.LaterHours[0].Time.Equal(server.Now().Add(25*time.Hour)) ||
+		len(stale.LaterHours) != len(fresh.LaterHours)-23 {
+		t.Fatal("later forecast did not advance with the cache window")
 	}
 	clock.Store(testNow.Add(26 * time.Hour).Unix())
 	weatherAt(t, send, "unavailable", 0)
