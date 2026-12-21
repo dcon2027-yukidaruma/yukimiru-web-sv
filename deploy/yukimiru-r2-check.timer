@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Yukimiru R2 backups and notify Datadog hourly
+
+[Timer]
+OnCalendar=*-*-* *:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

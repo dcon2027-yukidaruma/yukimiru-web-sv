@@ -1,0 +1,30 @@
+[Unit]
+Description=Yukimiru encrypted R2 {{ item.command }}
+Wants=network-online.target
+After=network-online.target
+{% if item.command != 'snapshot' %}
+After=yukimiru-r2-backup.service
+{% endif %}
+
+[Service]
+Type=oneshot
+User=yukimiru-r2
+StateDirectory=yukimiru-r2-archives
+StateDirectoryMode=0700
+RuntimeDirectory=yukimiru-r2-{{ item.command }}
+RuntimeDirectoryMode=0700
+LoadCredential=identity:/etc/yukimiru-r2/keys/identity
+LoadCredential=sender:/etc/yukimiru-r2/keys/sender
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+TimeoutStartSec=60min
+{% if item.command == 'snapshot' %}
+ExecStartPre=+/usr/local/lib/yukimiru-r2/r2_session.py
+{% endif %}
+ExecStart=/usr/local/lib/yukimiru-r2/r2_archive.py {{ item.command }}
+{% if item.command == 'check' %}
+ExecStopPost=+/usr/local/lib/yukimiru-r2/r2_health.py
+{% endif %}
