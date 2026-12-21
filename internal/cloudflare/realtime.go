@@ -17,6 +17,7 @@ import (
 
 	"github.com/dcon2027-yukidaruma/yukimiru-web-sv/internal/api"
 	"github.com/pion/webrtc/v4"
+	"github.com/redis/go-redis/v9"
 )
 
 const sfuBase = "https://rtc.live.cloudflare.com/v1/apps/"
@@ -36,14 +37,8 @@ type sfuResponse struct {
 	ErrorCode   string                     `json:"errorCode"`
 }
 
-type signalingSession struct {
-	id, source, publisher string
-	expires               time.Time
-	answered              bool
-}
-
 type publication struct {
-	source  string
+	source  string // Same route key as the viewer's signaling session.
 	message string
 }
 
@@ -51,14 +46,29 @@ type publication struct {
 type Realtime struct {
 	base, secret string
 	client       *http.Client
+	newPeer      func() (*webrtc.PeerConnection, error)
 	mu           sync.Mutex
 	publisher    string
+	channels     *publisherChannels
 	pending      map[string]signalingSession
+	shared       *redis.Client
 	updates      chan publication
+	deliveries   deliveryCounters
 }
 
 func NewRealtime(appID, secret string) *Realtime {
-	return &Realtime{base: sfuBase + url.PathEscape(appID), secret: secret, client: &http.Client{Timeout: 10 * time.Second}, pending: make(map[string]signalingSession), updates: make(chan publication, 128)}
+	return &Realtime{
+		base:   sfuBase + url.PathEscape(appID),
+		secret: secret,
+		client: &http.Client{Timeout: 10 * time.Second},
+		newPeer: func() (*webrtc.PeerConnection, error) {
+			return webrtc.NewPeerConnection(webrtc.Configuration{
+				ICEServers: []webrtc.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}},
+			})
+		},
+		pending: make(map[string]signalingSession),
+		updates: make(chan publication, 128),
+	}
 }
 
 func (rtc *Realtime) call(ctx context.Context, method, path string, body any) (sfuResponse, error) {
@@ -126,8 +136,8 @@ func (rtc *Realtime) answer(ctx context.Context, id string, description *webrtc.
 	return err
 }
 
-func (rtc *Realtime) allocate(ctx context.Context, id, source, publisher string) (uint16, error) {
-	channel := map[string]any{"location": "local", "dataChannelName": channelPrefix + source}
+func (rtc *Realtime) allocate(ctx context.Context, id, route, publisher string) (uint16, error) {
+	channel := map[string]any{"location": "local", "dataChannelName": channelPrefix + route}
 	if publisher != "" {
 		channel["location"] = "remote"
 		channel["sessionId"] = publisher
@@ -163,8 +173,15 @@ func (rtc *Realtime) Publish(dashboard api.Dashboard) {
 	// Keep the entire measurement and its server-derived states in one message.
 	rtc.mu.Lock()
 	ready := rtc.publisher != ""
+	channels := rtc.channels
 	rtc.mu.Unlock()
 	if !ready {
+		rtc.deliveries.notConnected.Add(1)
+		return
+	}
+	route := readingRoute(dashboard.DeviceID, dashboard.Source)
+	if channels != nil && channels.get(route) == nil {
+		rtc.deliveries.noChannel.Add(1)
 		return
 	}
 	dashboard.History = []api.Sample{}
@@ -174,10 +191,37 @@ func (rtc *Realtime) Publish(dashboard api.Dashboard) {
 		message = "refresh"
 	}
 	select {
-	case rtc.updates <- publication{dashboard.Source, message}:
+	case rtc.updates <- publication{route, message}:
 	default:
 		// Subscribers periodically reconcile their history from R2.
+		rtc.deliveries.queueFull.Add(1)
 	}
+}
+
+func (rtc *Realtime) discardQueued() {
+	// Subscribers load R2 on open, so queued updates from the previous connection are stale.
+	n := len(rtc.updates)
+	for range n {
+		<-rtc.updates
+	}
+	rtc.deliveries.staleQueue.Add(int64(n))
+}
+
+func (rtc *Realtime) sendPublication(channel realtimeChannel, message string) error {
+	if channel == nil {
+		rtc.deliveries.noChannel.Add(1)
+		return nil
+	}
+	if channel.BufferedAmount() > 1<<20 {
+		rtc.deliveries.backpressure.Add(1)
+		return nil
+	}
+	if err := channel.SendText(message); err != nil {
+		rtc.deliveries.failed.Add(1)
+		return err
+	}
+	rtc.deliveries.sent.Add(1)
+	return nil
 }
 
 func (rtc *Realtime) Run(ctx context.Context) {
@@ -200,7 +244,7 @@ func (rtc *Realtime) runPublisher(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: []webrtc.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}}})
+	pc, err := rtc.newPeer()
 	if err != nil {
 		return err
 	}
@@ -237,33 +281,43 @@ func (rtc *Realtime) runPublisher(ctx context.Context) error {
 	if err := waitUntil(setup, failed, func() bool { return pc.ConnectionState() == webrtc.PeerConnectionStateConnected }); err != nil {
 		return err
 	}
-	channels := make(map[string]*webrtc.DataChannel)
-	for _, source := range []string{api.SourceMeasured, api.SourceSimulation} {
-		channelID, err := rtc.allocate(setup, id, source, "")
+	channels := newPublisherChannels(func(ctx context.Context, route string) (realtimeChannel, error) {
+		channelID, err := rtc.allocate(ctx, id, route, "")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		negotiated := true
-		channel, err := pc.CreateDataChannel(channelPrefix+source, &webrtc.DataChannelInit{Negotiated: &negotiated, ID: &channelID})
+		channel, err := pc.CreateDataChannel(channelPrefix+route, &webrtc.DataChannelInit{Negotiated: &negotiated, ID: &channelID})
 		if err != nil {
-			return err
+			return nil, err
+		}
+		if err := waitUntil(ctx, failed, func() bool { return channel.ReadyState() == webrtc.DataChannelStateOpen }); err != nil {
+			_ = channel.Close()
+			return nil, err
 		}
 		channel.OnClose(fail)
 		channel.OnError(func(error) { fail() })
-		if err := waitUntil(setup, failed, func() bool { return channel.ReadyState() == webrtc.DataChannelStateOpen }); err != nil {
+		return channel, nil
+	})
+	for _, source := range []string{api.SourceMeasured, api.SourceSimulation} {
+		if err := channels.ensure(setup, source); err != nil {
 			return err
 		}
-		channels[source] = channel
 	}
-	// Discard queued traffic from before the connection: subscribers load R2 on open.
-	for pending := len(rtc.updates); pending > 0; pending-- {
-		<-rtc.updates
-	}
+	rtc.discardQueued()
 	rtc.mu.Lock()
-	rtc.publisher = id
+	rtc.publisher, rtc.channels = id, channels
 	rtc.mu.Unlock()
-	defer func() { rtc.mu.Lock(); rtc.publisher = ""; rtc.mu.Unlock() }()
+	defer func() {
+		rtc.mu.Lock()
+		rtc.publisher, rtc.channels = "", nil
+		rtc.mu.Unlock()
+	}()
 	slog.Info("Realtime publisher connected")
+	return rtc.publishLoop(ctx, failed, channels)
+}
+
+func (rtc *Realtime) publishLoop(ctx context.Context, failed <-chan struct{}, channels *publisherChannels) error {
 	heartbeat := time.NewTicker(10 * time.Second)
 	defer heartbeat.Stop()
 	for {
@@ -273,15 +327,11 @@ func (rtc *Realtime) runPublisher(ctx context.Context) error {
 		case <-failed:
 			return errors.New("publisher connection failed")
 		case update := <-rtc.updates:
-			channel := channels[update.source]
-			if channel.BufferedAmount() > 1<<20 {
-				continue
-			}
-			if err := channel.SendText(update.message); err != nil {
+			if err := rtc.sendPublication(channels.get(update.source), update.message); err != nil {
 				return err
 			}
 		case <-heartbeat.C:
-			for _, channel := range channels {
+			for _, channel := range channels.snapshot() {
 				if channel.BufferedAmount() > 1<<20 {
 					return errors.New("publisher backpressure")
 				}
@@ -306,6 +356,7 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		DeviceID    *string                    `json:"device_id"`
 		Source      string                     `json:"source"`
 		Token       string                     `json:"token"`
 		Description *webrtc.SessionDescription `json:"sessionDescription"`
@@ -318,82 +369,89 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	unavailable := func() { signalingJSON(w, 503, map[string]string{"error": "Realtime unavailable"}) }
 	rtc.mu.Lock()
-	publisher := rtc.publisher
-	now := time.Now()
-	for token, pending := range rtc.pending {
-		if now.After(pending.expires) || pending.publisher != publisher {
-			delete(rtc.pending, token)
-		}
-	}
+	publisher, channels := rtc.publisher, rtc.channels
+	rtc.mu.Unlock()
 	if publisher == "" {
-		rtc.mu.Unlock()
 		unavailable()
 		return
 	}
+	ctx := r.Context()
+	pending := signalingSession{token: input.Token, publisher: publisher}
 	switch r.URL.Path {
 	case "/api/v1/realtime/session":
-		if input.Source != api.SourceMeasured && input.Source != api.SourceSimulation {
-			rtc.mu.Unlock()
-			signalingJSON(w, 400, map[string]string{"error": "invalid source"})
+		device := api.DefaultDevice
+		if input.DeviceID != nil {
+			device = *input.DeviceID
+		}
+		if err := api.ValidateSelection(device, input.Source); err != nil {
+			signalingJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if len(rtc.pending) >= 256 {
-			rtc.mu.Unlock()
+		pending.token, pending.source = rand.Text(), readingRoute(device, input.Source)
+		if _, err := rtc.advance(ctx, pending, "", establishing); err != nil {
 			unavailable()
 			return
 		}
-		token := rand.Text()
-		rtc.pending[token] = signalingSession{source: input.Source, publisher: publisher, expires: now.Add(signalingTimeout)}
-		rtc.mu.Unlock()
-		id, offer, err := rtc.establish(r.Context())
-		rtc.mu.Lock()
-		pending, ok := rtc.pending[token]
-		if err != nil || !ok || publisher != rtc.publisher {
-			delete(rtc.pending, token)
-			rtc.mu.Unlock()
+		id, offer, err := rtc.establish(ctx)
+		if err != nil {
+			_, _ = rtc.advance(ctx, pending, establishing, "")
 			unavailable()
 			return
 		}
 		pending.id = id
-		rtc.pending[token] = pending
-		rtc.mu.Unlock()
-		signalingJSON(w, 200, map[string]any{"token": token, "sessionDescription": offer})
+		if _, err := rtc.advance(ctx, pending, establishing, offered); err != nil {
+			unavailable()
+			return
+		}
+		signalingJSON(w, 200, map[string]any{"token": pending.token, "sessionDescription": offer})
 	case "/api/v1/realtime/answer", "/api/v1/realtime/channel":
-		pending, ok := rtc.pending[input.Token]
-		answering := r.URL.Path == "/api/v1/realtime/answer"
-		if !ok || pending.id == "" || pending.answered == answering || (answering && (input.Description == nil || input.Description.Type != webrtc.SDPTypeAnswer || input.Description.SDP == "")) {
-			rtc.mu.Unlock()
-			signalingJSON(w, 400, map[string]string{"error": "invalid signaling session"})
-			return
-		}
-		// Consume the token while an operation is in flight to prevent duplicate mutations.
-		delete(rtc.pending, input.Token)
-		rtc.mu.Unlock()
-		if answering {
-			if err := rtc.answer(r.Context(), pending.id, input.Description); err != nil {
-				unavailable()
+		invalid := func() { signalingJSON(w, 400, map[string]string{"error": "invalid signaling session"}) }
+		from, to := answered, ""
+		if r.URL.Path == "/api/v1/realtime/answer" {
+			if input.Description == nil || input.Description.Type != webrtc.SDPTypeAnswer || input.Description.SDP == "" {
+				invalid()
 				return
 			}
-			pending.answered = true
-			rtc.mu.Lock()
-			if rtc.publisher != pending.publisher {
-				rtc.mu.Unlock()
-				unavailable()
-				return
-			}
-			rtc.pending[input.Token] = pending
-			rtc.mu.Unlock()
-			signalingJSON(w, 200, map[string]bool{"ok": true})
+			from, to = offered, answering
+		}
+		pending, err := rtc.advance(ctx, pending, from, to)
+		if errors.Is(err, errInvalidSession) {
+			invalid()
 			return
 		}
-		id, err := rtc.allocate(r.Context(), pending.id, pending.source, pending.publisher)
 		if err != nil {
 			unavailable()
 			return
 		}
-		signalingJSON(w, 200, map[string]uint16{"channelId": id})
-	default:
+		if to == answering {
+			if err := rtc.answer(ctx, pending.id, input.Description); err != nil {
+				_, _ = rtc.advance(ctx, pending, answering, "")
+				unavailable()
+				return
+			}
+			if _, err := rtc.advance(ctx, pending, answering, answered); err != nil {
+				unavailable()
+				return
+			}
+			signalingJSON(w, 200, map[string]bool{"ok": true})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), signalingTimeout)
+		defer cancel()
+		if channels != nil && channels.ensure(ctx, pending.source) != nil {
+			unavailable()
+			return
+		}
+		id, err := rtc.allocate(ctx, pending.id, pending.source, pending.publisher)
+		rtc.mu.Lock()
+		current := rtc.publisher == pending.publisher
 		rtc.mu.Unlock()
+		if err != nil || !current {
+			unavailable()
+			return
+		}
+		signalingJSON(w, 200, map[string]any{"channelId": id, "channelName": channelPrefix + pending.source})
+	default:
 		signalingJSON(w, 404, map[string]string{"error": "not found"})
 	}
 }

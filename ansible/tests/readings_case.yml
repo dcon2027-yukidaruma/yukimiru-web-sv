@@ -1,0 +1,33 @@
+---
+- name: Seed the active configuration
+  ansible.builtin.copy:
+    content: "{{ item.active }}"
+    dest: "{{ deploy_directory }}/.env"
+    mode: "0600"
+  when: item.active is defined
+
+- name: Check the real deployment guard
+  block:
+    - ansible.builtin.import_tasks: ../validate_readings_backend.yml
+    - ansible.builtin.set_fact:
+        accepted: true
+  rescue:
+    - name: Only an explicit validation error counts as rejection
+      ansible.builtin.assert:
+        that: ansible_failed_result.assertion is defined
+    - ansible.builtin.set_fact:
+        accepted: false
+
+- name: Verify decision and unchanged active configuration
+  ansible.builtin.assert:
+    that:
+      - accepted == item.allowed
+      - not active_env.stat.exists or lookup('file', deploy_directory ~ '/.env', rstrip=false) == item.active
+
+- name: Verify the candidate records the validated backend
+  vars:
+    rendered: "{{ lookup('template', '../templates/env.j2') }}"
+    selector: "READINGS_BACKEND={{ item.backend | default('mariadb') }}"
+  ansible.builtin.assert:
+    that: selector in rendered.splitlines()
+  when: accepted

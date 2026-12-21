@@ -6,7 +6,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 env:
   ATLAS_IMAGE: arigaio/atlas:0.38.0@sha256:9883fdf5290020022ad0ac91fe20b846d32f93c19f68dfd3cf3b327c3e1b7e1a
@@ -16,7 +15,7 @@ jobs:
     if: github.event.issue.pull_request && (github.event.comment.body == 'atlas plan' || github.event.comment.body == '/atlas plan')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Require active organization membership
@@ -27,6 +26,9 @@ jobs:
         run: scripts/check-org-membership.sh "$COMMENTER" "$TRIGGERING_ACTOR"
   plan:
     needs: authorize
+    permissions:
+      contents: read
+      pull-requests: write
     runs-on: ubuntu-latest
     services:
       mariadb:
@@ -41,11 +43,11 @@ jobs:
           --health-cmd "healthcheck.sh --connect --innodb_initialized"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Checkout pull request merge result
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: refs/pull/${{ github.event.issue.number }}/merge
           path: .atlas-pr

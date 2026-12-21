@@ -12,7 +12,7 @@ import (
 const (
 	SourceMeasured   = "measured"
 	SourceSimulation = "simulation"
-	defaultDevice    = "roof-01"
+	DefaultDevice    = "roof-01"
 	staleAfter       = 10 * time.Minute
 )
 
@@ -44,6 +44,7 @@ type Candidate struct {
 }
 
 type Dashboard struct {
+	ServerTime   time.Time         `json:"server_time"`
 	DeviceID     string            `json:"device_id"`
 	Source       string            `json:"source"`
 	Latest       *Sample           `json:"latest"`
@@ -53,8 +54,17 @@ type Dashboard struct {
 	Candidates   []Candidate       `json:"candidates"`
 }
 
-func validateSelection(device, source string) error {
-	if !devicePattern.MatchString(device) {
+func (sample Sample) Stale(now time.Time) bool {
+	return now.Sub(sample.ObservedAt) > staleAfter
+}
+
+func ValidDeviceID(device string) bool {
+	return devicePattern.MatchString(device)
+}
+
+// ValidateSelection applies the same device and source rules to ingestion and subscriptions.
+func ValidateSelection(device, source string) error {
+	if !ValidDeviceID(device) {
 		return errors.New("device_id must contain 1–64 ASCII letters, numbers, dots, dashes or underscores")
 	}
 	if source != SourceMeasured && source != SourceSimulation {
@@ -73,7 +83,7 @@ func validStatus(status string) bool {
 }
 
 func (sample *Sample) validate(now time.Time) error {
-	if err := validateSelection(sample.DeviceID, sample.Source); err != nil {
+	if err := ValidateSelection(sample.DeviceID, sample.Source); err != nil {
 		return err
 	}
 	if sample.ObservedAt.Before(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) || sample.ObservedAt.After(now.Add(5*time.Minute)) {
@@ -171,12 +181,13 @@ func sensorState(sensor string, reading Reading) string {
 
 func buildDashboard(device, source string, samples []Sample, now time.Time) Dashboard {
 	dashboard := Dashboard{
-		DeviceID: device, Source: source, History: samples,
+		ServerTime: now.UTC(),
+		DeviceID:   device, Source: source, History: samples,
 		Stale: true, SensorStates: make(map[string]string, len(sensors)),
 	}
 	if len(samples) > 0 {
 		dashboard.Latest = &samples[len(samples)-1]
-		dashboard.Stale = now.Sub(dashboard.Latest.ObservedAt) > staleAfter
+		dashboard.Stale = dashboard.Latest.Stale(now)
 	} else {
 		dashboard.History = []Sample{}
 	}

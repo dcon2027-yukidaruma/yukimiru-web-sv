@@ -87,6 +87,9 @@ func reading(at time.Time, source string) api.Sample {
 func TestR2StoreHistoryAndConflict(t *testing.T) {
 	ctx := t.Context()
 	store, fake := newFakeStore()
+	if store.StorageBackend() != "r2" {
+		t.Fatal("missing R2 storage label")
+	}
 	if err := store.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}

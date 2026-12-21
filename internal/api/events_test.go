@@ -141,7 +141,7 @@ func TestUnitEventsHandler(t *testing.T) {
 	if takeMessage(t, writer.messages) != refreshMessage {
 		t.Fatal("missing initial event")
 	}
-	body := newSample(defaultDevice, SourceSimulation, testNow, map[string]Reading{})
+	body := newSample(DefaultDevice, SourceSimulation, testNow, map[string]Reading{})
 	expect(t, send, "POST", "/api/v1/readings", "Bearer secret", "application/json", body, 200)
 	if takeMessage(t, writer.messages) != refreshMessage {
 		t.Fatal("missing update event")

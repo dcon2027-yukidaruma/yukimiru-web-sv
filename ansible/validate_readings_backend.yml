@@ -1,0 +1,44 @@
+---
+- name: Check for the active deployment
+  ansible.builtin.stat:
+    path: "{{ deploy_directory }}/.env"
+    get_checksum: false
+  register: active_env
+
+- name: Read the active configuration without executing it
+  ansible.builtin.slurp:
+    src: "{{ deploy_directory }}/.env"
+  when: active_env.stat.exists
+  register: active_config
+  no_log: true
+
+- name: Validate the requested readings storage and any transition
+  vars:
+    current: "{{ active_config.content | default('') | b64decode }}"
+    markers: "{{ current | regex_findall('(?m)^READINGS_BACKEND=(.*)$') }}"
+    # Before READINGS_BACKEND was introduced, nonempty R2 values selected R2.
+    has_r2: "{{ current is search('(?m)^R2_(ENDPOINT|BUCKET|ACCESS_KEY_ID|SECRET_ACCESS_KEY)=.+$') }}"
+    using_r2: "{{ markers == ['r2'] or has_r2 }}"
+    target: "{{ readings_backend | default('mariadb') }}"
+    migration: "{{ active_env.stat.exists and not using_r2 and target == 'r2' }}"
+    rollback: "{{ using_r2 and target == 'mariadb' }}"
+    r2_values:
+      - "{{ r2_endpoint | default('') }}"
+      - "{{ r2_bucket | default('') }}"
+      - "{{ r2_access_key_id | default('') }}"
+      - "{{ r2_secret_access_key | default('') }}"
+  ansible.builtin.assert:
+    that:
+      - not active_env.stat.exists or current | trim | length > 0
+      - markers in [[], ['mariadb'], ['r2']]
+      - not has_r2 or markers != ['mariadb']
+      - target in ['mariadb', 'r2']
+      - r2_values | reject('string') | list | length == 0
+      - >-
+        r2_values | select('match', '^\S+\Z') | list | length == 4
+        if target == 'r2' else r2_values | reject('equalto', '') | list | length == 0
+      - not (r2_migrate_readings | bool) or (operation == 'deploy' and target == 'r2')
+      - not migration or r2_migrate_readings | bool
+      - not rollback or (operation == 'deploy' and readings_backend is defined)
+      - rollback == (r2_rollback_sync_confirmed | default(false) | bool)
+    fail_msg: "Check readings_backend, all four R2 settings and the migration or synchronized rollback procedure in docs/production.md."

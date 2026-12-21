@@ -1,0 +1,6 @@
+# actionlint は workflow_call の宣言から production 環境のシークレットを判別できない。
+# この7項目の参照先は scripts/test_production_secrets.py で検査する。
+paths:
+  .github/workflows/production-release.yml:
+    ignore:
+      - '^property "(ts_oauth_client_id|ts_oauth_secret|prod_ssh_(host|port|user|private_key|known_hosts))" is not defined in object type \{actions_runner_debug: string; actions_step_debug: string; atlas_members_token: string; github_token: string\}$'

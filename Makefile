@@ -1,4 +1,4 @@
-.PHONY: lint fmt-check build test-unit test-integration test-e2e
+.PHONY: lint fmt-check build test-unit test-cloudflare test-api-unit test-integration test-e2e
 COVERAGE_DIR := coverage
 
 lint:
@@ -10,21 +10,28 @@ fmt-check:
 build:
 	go build ./cmd/yukimiru-api
 
-# Measure statement coverage for the entire API/domain/storage package.
-# Binary startup and telemetry wiring live in cmd and are built and vetted.
+# Measure each package separately. Compare raw counts before rounding percentages.
 define coverage
 	mkdir -p $(COVERAGE_DIR)
-	YUKIMIRU_TEST_SUITE=$(1) go test -count=1 -race ./internal/api -run '$(2)' -covermode=atomic -coverprofile=$(COVERAGE_DIR)/$(1).out
+	YUKIMIRU_TEST_SUITE=$(1) go test -count=1 -race ./internal/$(2) $(if $(3),-run '$(3)') -covermode=atomic -coverprofile=$(COVERAGE_DIR)/$(1).out
 	go tool cover -func=$(COVERAGE_DIR)/$(1).out
-	go tool cover -func=$(COVERAGE_DIR)/$(1).out | awk '/^total:/ {n=$$3+0; found=1; if (n<80) exit 1} END {if (!found) exit 1}'
+	@awk 'NR > 1 { total += $$2; if ($$3 > 0) covered += $$2 } \
+		END { if (!total || 100 * covered < 80 * total) { \
+			print "$(1) coverage below 80%:", covered+0, "/", total+0; exit 1 \
+		} }' $(COVERAGE_DIR)/$(1).out
 endef
 
-test-unit:
-	go test -race ./internal/cloudflare
-	$(call coverage,unit,^TestUnit)
+test-unit: test-cloudflare test-api-unit
+	go test -race ./cmd/...
+
+test-cloudflare:
+	$(call coverage,cloudflare,cloudflare)
+
+test-api-unit:
+	$(call coverage,unit,api,^TestUnit)
 
 test-integration:
-	$(call coverage,integration,^TestIntegration)
+	$(call coverage,integration,api,^TestIntegration)
 
 test-e2e:
-	$(call coverage,e2e,^TestE2E)
+	$(call coverage,e2e,api,^TestE2E)

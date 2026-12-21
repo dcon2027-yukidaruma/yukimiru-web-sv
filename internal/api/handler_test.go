@@ -205,8 +205,21 @@ func contract(t *testing.T, send exchange, device string) {
 		"am2302": {Status: "disconnected"}, "ds18b20": {Status: "read_error", Values: map[string]any{"temperature_c": 123}, Error: "bus failure"},
 	}), 200)
 	dashboard := dashboardFor(t, send, device, SourceSimulation)
+	if !dashboard.ServerTime.Equal(testNow) {
+		t.Fatalf("dashboard time %v, want %v", dashboard.ServerTime, testNow)
+	}
 	if dashboard.Stale || dashboard.Latest == nil || len(dashboard.History) != 2 || !dashboard.Latest.ObservedAt.Equal(testNow) {
 		t.Fatalf("unexpected history %+v", dashboard)
+	}
+	data, _ := expect(t, send, "GET", "/api/v1/dashboard?device_id="+device+"&source=simulation&history=0", "", "", "", 200)
+	var summary Dashboard
+	if err := json.Unmarshal(data, &summary); err != nil {
+		t.Fatal(err)
+	}
+	want := dashboard
+	want.History = []Sample{}
+	if !reflect.DeepEqual(summary, want) {
+		t.Fatalf("latest-only dashboard after delayed observation: %+v", summary)
 	}
 	if dashboard.History[0].Readings["ds18b20"].Values != nil {
 		t.Fatal("failed measurement exposed values")

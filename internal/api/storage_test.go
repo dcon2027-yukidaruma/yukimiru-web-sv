@@ -9,6 +9,26 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
+func TestUnitMariaLatestDashboard(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	send := recorderExchange(apiServer(MariaStore{DB: db}, nil).Handler())
+	const path = "/api/v1/dashboard?device_id=unit&source=measured&history=0"
+	latest := func() *sqlmock.ExpectedQuery {
+		return mock.ExpectQuery(`ORDER BY observed_at DESC LIMIT \?$`).WithArgs("unit", SourceMeasured, 1)
+	}
+	latest().WillReturnRows(sqlmock.NewRows([]string{"observed_at", "readings"}).AddRow(testNow, "{}"))
+	expect(t, send, "GET", path, "", "", "", 200)
+	latest().WillReturnError(sql.ErrConnDone)
+	expect(t, send, "GET", path, "", "", "", 503)
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUnitMariaStore(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	if err != nil {

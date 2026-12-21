@@ -29,6 +29,7 @@ Ansibleの暗号化されたシークレットファイルに以下の設定を�
 
 | 設定 | 値 |
 | --- | --- |
+| `readings_backend` | `r2`（移行前は`mariadb`） |
 | `r2_endpoint` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
 | `r2_bucket` | `yukimiru-readings` |
 | `r2_access_key_id` | R2のアクセスキーID |
@@ -47,9 +48,18 @@ Ansibleの暗号化されたシークレットファイルに以下の設定を�
 
 プレイブックはリリースタイマーを停止し、MariaDBをバックアップした上で計測APIを停止します。新しいイメージの`migrate-readings`コマンドがMariaDBの全行をR2へコピーし、成功後にAPIを起動します。移行中にRaspberry Piが送れなかった観測結果は端末の送信キューから再送されます。コピーは冪等であり、中断後も同じコマンドで再実行できます。内容が異なる既存オブジェクトがある場合は409相当の競合として移行を停止します。
 
-移行成功後は履歴と最新データのどちらもR2から取得します。以後の通常デプロイでは`r2_migrate_readings`の指定は不要です。配備イメージは必ずR2対応版を使用します。R2に新しいデータが入った後にMariaDBへ切り戻す場合は、先にR2の新規データを同期する必要があります。
+移行後は通常デプロイでも`readings_backend: r2`とR2の4項目を維持し、R2対応イメージを使います。`r2_migrate_readings`の指定は不要です。以前の手順で移行した環境も、次のAnsible実行前に`readings_backend: r2`を追加してください。
 
-R2の4項目がすべて未設定の場合は既存のMariaDBストアを使用します。ローカル開発・既存テストに利用できます。SFUの設定がある場合にリアルタイム配信が有効になり、SFUへの接続が失敗しても受信済みデータの永続化は継続します。
+Ansibleは設定の変更前に稼働中の`.env`の`READINGS_BACKEND`とR2設定を確認します。旧形式の`.env`もR2の値が残っていれば移行済みとして扱います。APIは`READINGS_BACKEND=r2`でR2設定が1項目でも欠けると起動を中止します。移行前やローカル開発では、保存先の指定とR2の4項目をすべて省略するとMariaDBを使用します。
+
+MariaDBへの切り戻しは次の手順で行います。
+
+1. 定期配備と手動配備を止め、書き込みを停止します。R2からMariaDBへ差分を同期し、機器・種別ごとに件数、観測時刻、計測値を照合します。Ansibleはこの同期を実行しません。
+2. 履歴をR2から直接取得するWebのWorkerも、切り戻し後の保存先に対応した構成へ変更します。
+3. シークレットファイルに`readings_backend: mariadb`を明記し、R2の4項目を空にします。同期を確認した担当者が通常のAnsible配備コマンドに今回だけ`-e r2_rollback_sync_confirmed=true`を追加します。`plan`や`apply`で切り戻すことはできません。
+4. 最新データと履歴が一致することを確認してから書き込みを再開します。
+
+SFUの設定がある場合にリアルタイム配信が有効になり、SFUへの接続が失敗しても受信済みデータの永続化は継続します。
 
 参考資料 [R2のS3互換API](https://developers.cloudflare.com/r2/api/s3/api/)・[Realtime SFUのDataChannels](https://developers.cloudflare.com/realtime/sfu/features/datachannels/)
 
@@ -78,6 +88,10 @@ VMでDockerが起動済みで、テスト済みのイメージを取得できる
 ```
 
 `IMAGE_DIGEST`を対象リリースのダイジェストに置き換えます。初回はUbuntuのAPTでDockerとComposeをインストールし、以降もAnsibleで構成を更新します。
+
+Ansibleは操作ごとに権限`0600`の一時ファイルを作成し、Composeの`--env-file`で候補設定を渡します。`-e operation=plan`は移行計画を表示し、`-e operation=apply`はデータベースの移行までを実行します。どちらも稼働設定の`/opt/yukimiru/.env`を更新しません。
+
+通常の`deploy`では、Traefik経由の疎通と稼働中のAPIイメージを確認してから、候補設定を`.env`として確定します。失敗した場合は元の`.env`が残るため、実際のコンテナの状態も確認してください。定期配備は記録と稼働中の正常なAPIコンテナの両方が対象イメージに一致した場合に更新を見送ります。
 
 VMにビルド済みのローカルイメージがある場合は、`-e api_image=yukimiru-api:local -e api_local_build=true`を使用できます。イメージのタグを実際のものに置き換えてください。
 
@@ -112,6 +126,8 @@ VMの80番および443番ポートが外部から到達できる場合には、`
 
 GitHub ActionsでPRおよび`main`の整形、lint、ビルド、単体・結合・E2Eテストと構成チェックを実行します。`main`の全チェックが成功すると、GHCRにコミットSHAをタグとしてイメージを保存します。組織メンバーの確認を経て、現在の`main`だけを`production`タグへ昇格します。
 
+組織のメンバーを読み取れる（Members: read）トークンを、リポジトリから利用できるActionsシークレット`ATLAS_MEMBERS_TOKEN`に登録します。CIが昇格と即時デプロイに明示的に渡すシークレットはこの1件だけです。手動実行でも同じシークレットを使うため、`production`環境には同名の値を登録しないでください。GitHub APIとGHCRの操作にはGitHubが自動発行する`GITHUB_TOKEN`を使います。
+
 GitHub Actionsの「Atlas apply (pull deployment)」を`main`から手動実行すると、現在の検証済みイメージへのマイグレーションとデプロイを要求できます。組織メンバーに限定されます。Actionsの成功は要求の登録を表し、実際の適用結果はVMのログで確認します。
 
 VMではAnsibleが`yukimiru-release.timer`を管理し、2分ごとに`production`タグを確認します。未適用のダイジェストが見つかると、イメージからマイグレーションファイルを展開してAtlasで適用し、APIを更新します。起動またはTraefikの疎通に失敗した場合は以前のアプリケーションイメージへの復帰を試みます。データベースの変更は別途互換性を考慮してください。
@@ -130,7 +146,7 @@ sudo docker compose -f /opt/yukimiru/compose.yaml ps
 
 VMへ直接アクセスできる環境では、GitHub Actionsからも本番操作を実行できます。Ansibleの`deploy_ci_public_key`へCI専用のed25519公開鍵を渡すと、ユーザー`yukimiru-deploy`を作成します。この鍵で接続すると、Tailscaleネットワークからの`plan`、`apply`、`deploy`のいずれかとGHCRイメージのダイジェストだけを指定できます。
 
-リポジトリのGitHub Environment `production`は`main`からのデプロイだけを許可します。以下のシークレットとタグ設定が必要です。
+リポジトリのGitHub Environment `production`は`main`からのデプロイだけを許可します。以下のシークレットとタグはこの環境に設定します。即時デプロイや手動のAtlas操作では、必要なシークレットが欠けていると接続前に停止します。
 
 | 設定 | 内容 |
 | --- | --- |
@@ -149,9 +165,48 @@ Ansible変数`sentry_dsn`にバックエンドのSentry DSN、`dd_api_key`にDat
 
 Datadog AgentをAPIと同じネットワークで起動し、アプリケーションのDogStatsDメトリクスとVMのシステム情報を収集します。SentryのエラーはDSNの設定先へ転送します。
 
+## R2移行後にMariaDBやRedisを待たずに起動する
+
+R2への移行が完了したVMで、MariaDBやRedisの障害によりAPIを新規起動できないときに使います。配備済みの`.env`とローカルに残っているイメージを使います。リリースの更新、MariaDBからの移行、Atlasの計画・適用には通常の手順を使ってください。移行が中断した場合は、先に移行を再実行して完了を確認します。
+
+1. VM上でタイマーの稼働状態を記録し、`sudo systemctl stop yukimiru-release.timer`を実行します。`sudo systemctl is-active yukimiru-release.service`で実行中のリリースが終了したことを確認します。復旧中はAnsibleとGitHub Actionsからの配備も止めます。
+2. `/opt/yukimiru/.env`の保存先がR2で、4項目の設定が移行先と一致することを確認します。元のComposeファイルを読み込むため、DBとRedisのパスワード設定も残してください。
+3. 管理端末のリポジトリで、`DEPLOY_HOST`に配備先のSSH接続名を指定して実行します。`direct`構成では`-f -`の直前に`-f /opt/yukimiru/compose.direct.yaml`を追加します。
+
+```bash
+ssh -T "$DEPLOY_HOST" 'sudo -n flock -n /run/lock/yukimiru-release.lock \
+  docker compose --env-file /opt/yukimiru/.env \
+  -f /opt/yukimiru/compose.yaml -f - up -d --wait --pull never' < deploy/compose.r2.yaml
+```
+
+追加のCompose設定は標準入力から渡します。R2の設定が欠けていると起動前に停止します。MariaDB、Redis、Atlasを起動せず、APIはキャッシュを使わずに候補を計算します。Redis経由のインスタンス間通知も停止します。TraefikはAPIのヘルスチェックを待ちます。TunnelとDatadogには配備済みのプロファイルを使います。既存のDBとキャッシュを残すため、`down`や`--remove-orphans`は使いません。
+
+VM上で次のコマンドを実行します。`/healthz`が200を返し、機器の次の送信後に`latest.observed_at`が更新されることを確認します。機器IDは実際の値に置き換えてください。
+
+```bash
+curl -fsS -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz
+curl -fsS -H 'Host: api.yukimiru.iy0306.com' 'http://127.0.0.1:8080/api/v1/dashboard?device_id=roof-01&source=measured&history=0'
+```
+
+MariaDBとRedisの復旧後は追加設定を外し、通常のAnsible配備でバックアップとAtlasの検査を経て起動します。タイマーは復旧前の状態に合わせて`enable_pull_release`を指定します。
+
+隔離検証には`go test -count=1 -race ./cmd/yukimiru-api ./internal/cloudflare -run '^TestR2Recovery'`を使います。Docker Composeで起動対象と依存関係を検証し、メモリ上の模擬R2で保存、再起動後の読み取り、候補計算を確認します。
+
 ## バックアップと復旧
 
+R2移行後の新規計測はSQLダンプに含まれません。移行時に[計測履歴の定期退避と隔離復元](r2-backup.md)に従い、専用プレイブックで毎日2時（日本時間）の退避と監視を設定してください。初回退避と復元照合を行い、以後は正常終了した7世代を保持します。通常のAPI配備からは独立して動作します。
+
 マイグレーション前にMariaDBのSQLダンプを`/opt/yukimiru/backups`へ保存します。バックアップの保管先、世代管理、および復元テストは運用担当者が管理してください。
+
+配備時はバックアップ先の空き容量から1 GiBを引いた値をダンプの上限とします。容量が確認できない場合、空きが1 GiB以下の場合、ダンプが上限に達した場合や出力が空の場合は、移行前に処理を止めます。既存のバックアップは自動削除しません。
+
+同じダイジェストへの自動配備が3回続けて失敗すると、その候補への自動配備を停止します。試行回数は配備開始時に`/opt/yukimiru/.release-attempts`へ記録するため、中断した試行も含みます。上限に達した失敗はサービスのログに記録し、`wall`でVMにログイン中の利用者へ通知します。停止中もタイマーは新候補を確認し、同じ候補の間はサービスが失敗状態になります。
+
+ログと`df -h /opt/yukimiru/backups`で原因を確認し、対処後に新しいダイジェストを公開するか、VMで次のように対象のダイジェストを指定して1回再試行します。配備に成功すると試行回数を消去します。同じイメージに`production`タグを付け直しても再試行は行いません。
+
+```bash
+sudo /usr/local/sbin/yukimiru-release deploy sha256:IMAGE_DIGEST
+```
 
 以前のイメージを再デプロイするには、新しいスキーマと以前のアプリケーションの互換性を確認してください。自動リリースを一時停止するには`sudo systemctl stop yukimiru-release.timer`を実行できます。Ansibleの`enable_pull_release=false`で無効化した状態も管理できます。
 

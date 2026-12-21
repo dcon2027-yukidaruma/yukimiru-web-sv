@@ -2,6 +2,9 @@ name: Production release and Atlas operation
 
 on:
   workflow_call:
+    secrets:
+      ATLAS_MEMBERS_TOKEN:
+        required: true
     inputs:
       operation:
         type: string
@@ -30,7 +33,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Require active organization membership
@@ -44,6 +47,18 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
+      - name: Check production secrets before connecting
+        env:
+          TAILSCALE_READY: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' }}
+          SSH_READY: >-
+            ${{ secrets.PROD_SSH_HOST != '' && secrets.PROD_SSH_PORT != '' &&
+                secrets.PROD_SSH_USER != '' && secrets.PROD_SSH_PRIVATE_KEY != '' &&
+                secrets.PROD_SSH_KNOWN_HOSTS != '' }}
+        run: |
+          if [[ "$TAILSCALE_READY" != true || "$SSH_READY" != true ]]; then
+            echo "Required production Tailscale or SSH secrets are missing." >&2
+            exit 1
+          fi
       - name: Verify deployment is still current main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,7 +82,7 @@ jobs:
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'digest=%s\noperation=%s\n' "$DIGEST" "$OPERATION" >> "$GITHUB_OUTPUT"
       - name: Connect to the deployment tailnet
-        uses: tailscale/github-action@v4
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}

@@ -1,0 +1,165 @@
+---
+- name: Allocate a private environment file on the deployment filesystem
+  ansible.builtin.tempfile:
+    state: file
+    path: "{{ deploy_directory }}"
+    prefix: .env.candidate.
+  register: candidate_env
+
+- name: Run Compose against the candidate environment
+  vars:
+    compose_files: "{{ ['-f', 'compose.yaml'] + (['-f', 'compose.direct.yaml'] if public_mode == 'direct' else []) }}"
+    compose_command: "{{ ['docker', 'compose', '--env-file', candidate_env.path] + compose_files }}"
+  block:
+    - name: Stage environment for this operation
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ candidate_env.path }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Configure Traefik
+      ansible.builtin.template:
+        src: "{{ item.template }}"
+        dest: "{{ deploy_directory }}/traefik/{{ item.target }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - template: traefik.yml.j2
+          target: traefik.yaml
+        - template: dynamic.yml.j2
+          target: dynamic.yaml
+      register: traefik_config
+      when: operation == 'deploy'
+
+    - name: Start MariaDB and wait for health check
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['up', '-d', '--wait', 'mariadb'] }}"
+        chdir: "{{ deploy_directory }}"
+      changed_when: false
+
+    - name: Back up MariaDB before any migration
+      when: operation in ['deploy', 'apply']
+      block:
+        - name: Prepare backups directory
+          ansible.builtin.file:
+            path: "{{ deploy_directory }}/backups"
+            state: directory
+            mode: "0700"
+        - name: Export consistent database dump
+          ansible.builtin.command:
+            argv: ['/usr/local/sbin/yukimiru-backup-mariadb', '{{ candidate_env.path }}']
+            chdir: "{{ deploy_directory }}"
+          changed_when: true
+          no_log: true
+
+    - name: Show pending database migration
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['run', '--rm', '-T', 'atlas', 'migrate', 'apply', '--dry-run', '--dir', 'file:///migrations', '--url', 'maria://yukimiru:' ~ db_password ~ '@mariadb:3306/yukimiru'] }}"
+        chdir: "{{ deploy_directory }}"
+      changed_when: false
+      register: atlas_plan
+      no_log: true
+
+    - name: Publish database migration plan without credentials
+      ansible.builtin.debug:
+        msg: "{{ atlas_plan.stdout }}"
+
+    - name: Apply pending database migration
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['run', '--rm', '-T', 'atlas'] }}"
+        chdir: "{{ deploy_directory }}"
+      when: operation in ['deploy', 'apply']
+      register: atlas_apply
+      changed_when: "'No migration files to execute' not in atlas_apply.stdout"
+      no_log: true
+
+    - name: Update application
+      when: operation == 'deploy'
+      block:
+        - name: Authenticate to GHCR for private image
+          ansible.builtin.command:
+            argv: ['docker', 'login', 'ghcr.io', '-u', "{{ ghcr_read_user }}", '--password-stdin']
+            stdin: "{{ ghcr_read_token }}"
+          when: ghcr_read_token | default('') | length > 0
+          changed_when: false
+          no_log: true
+
+        - name: Pull application image
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['pull', 'api'] }}"
+            chdir: "{{ deploy_directory }}"
+          when: not api_local_build | bool
+          changed_when: false
+
+        - name: Migrate all readings to R2 before enabling the new store
+          when: r2_migrate_readings | bool
+          block:
+            - name: Stop old ingestion while copying history
+              ansible.builtin.command:
+                argv: "{{ compose_command + ['stop', 'api'] }}"
+                chdir: "{{ deploy_directory }}"
+              changed_when: true
+            - name: Copy MariaDB readings to R2
+              ansible.builtin.command:
+                argv: "{{ compose_command + ['run', '--rm', '--no-deps', '-T', 'api', 'migrate-readings'] }}"
+                chdir: "{{ deploy_directory }}"
+              changed_when: true
+
+        - name: Start application and reverse proxy
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['up', '-d', '--wait', '--remove-orphans'] }}"
+            chdir: "{{ deploy_directory }}"
+          changed_when: true
+
+        - name: Restart Traefik when configuration has changed
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['restart', 'traefik'] }}"
+            chdir: "{{ deploy_directory }}"
+          when: traefik_config.changed
+          changed_when: true
+
+        - name: Check the API through Traefik
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8080/healthz
+            headers:
+              Host: api.yukimiru.iy0306.com
+            status_code: 200
+          register: api_health
+          until: api_health.status == 200
+          retries: 12
+          delay: 5
+
+        - name: Find the running API container
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['ps', '-q', 'api'] }}"
+            chdir: "{{ deploy_directory }}"
+          register: running_api
+          changed_when: false
+          failed_when: running_api.rc != 0 or not running_api.stdout
+
+        - name: Confirm the healthy API is the candidate before publishing
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - --format
+              - "{% raw %}{{.Config.Image}} {{.State.Health.Status}}{% endraw %}"
+              - "{{ running_api.stdout }}"
+          register: active_image
+          changed_when: false
+          failed_when: active_image.rc != 0 or active_image.stdout != api_image ~ ' healthy'
+
+        - name: Atomically publish the verified environment
+          ansible.builtin.command:
+            argv: ['mv', '-f', '--', "{{ candidate_env.path }}", '.env']
+            chdir: "{{ deploy_directory }}"
+          changed_when: true
+  always:
+    - name: Remove uncommitted candidate credentials
+      ansible.builtin.file:
+        path: "{{ candidate_env.path }}"
+        state: absent

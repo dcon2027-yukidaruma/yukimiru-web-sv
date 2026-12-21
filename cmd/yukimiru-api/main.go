@@ -71,15 +71,39 @@ func openMaria() (*sql.DB, error) {
 }
 
 func configuredR2() (*cloudflare.R2Store, error) {
+	backend := os.Getenv("READINGS_BACKEND")
+	if backend != "" && backend != "r2" && backend != "mariadb" {
+		return nil, errors.New("READINGS_BACKEND must be r2 or mariadb")
+	}
 	endpoint, bucket := os.Getenv("R2_ENDPOINT"), os.Getenv("R2_BUCKET")
 	accessKey, secretKey := os.Getenv("R2_ACCESS_KEY_ID"), os.Getenv("R2_SECRET_ACCESS_KEY")
-	if endpoint == "" && bucket == "" && accessKey == "" && secretKey == "" {
+	// A missing selector keeps older deployments and local development working.
+	if backend != "r2" && endpoint == "" && bucket == "" && accessKey == "" && secretKey == "" {
 		return nil, nil
 	}
-	if endpoint == "" || bucket == "" || accessKey == "" || secretKey == "" {
-		return nil, errors.New("all four R2 settings are required")
+	if backend == "mariadb" {
+		return nil, errors.New("R2 settings conflict with READINGS_BACKEND=mariadb")
+	}
+	for _, value := range []string{endpoint, bucket, accessKey, secretKey} {
+		if strings.TrimSpace(value) == "" {
+			return nil, errors.New("all four R2 settings are required")
+		}
 	}
 	return cloudflare.NewR2Store(endpoint, bucket, accessKey, secretKey), nil
+}
+
+func configureSignaling(rtc *cloudflare.Realtime, client *redis.Client) error {
+	switch env("REALTIME_SIGNALING_STORE", "memory") {
+	case "memory":
+	case "redis":
+		if client == nil {
+			return errors.New("REDIS_URL is required for shared Realtime signaling")
+		}
+		rtc.ShareSignaling(client)
+	default:
+		return errors.New("REALTIME_SIGNALING_STORE must be memory or redis")
+	}
+	return nil
 }
 
 func migrate(ctx context.Context) error {
@@ -132,7 +156,10 @@ func run() (runError error) {
 	if err != nil {
 		return err
 	}
-	var store api.Store
+	var store interface {
+		api.Store
+		api.LatestStore
+	}
 	if r2 != nil {
 		store = r2
 	} else {
@@ -145,6 +172,7 @@ func run() (runError error) {
 	}
 
 	var cache api.CandidateCache
+	var redisClient *redis.Client
 	if addr := os.Getenv("REDIS_URL"); addr != "" {
 		options, err := redis.ParseURL(addr)
 		if err != nil {
@@ -153,9 +181,13 @@ func run() (runError error) {
 		options.DialTimeout = 500 * time.Millisecond
 		options.ReadTimeout = 500 * time.Millisecond
 		options.WriteTimeout = 500 * time.Millisecond
-		redisClient := redis.NewClient(options)
+		redisClient = redis.NewClient(options)
 		defer redisClient.Close()
 		cache = api.RedisCache{Client: redisClient}
+	}
+	devices, err := monitoredDevices(os.Getenv("MONITORED_DEVICES"))
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -170,14 +202,23 @@ func run() (runError error) {
 			return errors.New("Realtime App ID and Secret are both required")
 		}
 		realtime := cloudflare.NewRealtime(appID, appSecret)
+		if err := configureSignaling(realtime, redisClient); err != nil {
+			return err
+		}
+		if reporting.metrics != nil {
+			stopMetrics := realtime.StartDeliveryMetrics(reporting.metrics)
+			defer stopMetrics()
+		}
 		serverAPI.Realtime = realtime
 		go realtime.Run(ctx)
 	}
 	server := &http.Server{
-		Addr: env("LISTEN_ADDR", ":8080"), Handler: serverAPI.Handler(),
+		Addr: env("LISTEN_ADDR", ":8080"), Handler: serverAPI.HandlerWithRedis(ctx, redisClient),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Second,
 		IdleTimeout: 60 * time.Second,
 	}
+	stopMonitoring := startMeasuredMonitor(ctx, store, devices, reporting.measured)
+	defer stopMonitoring()
 	done := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "address", server.Addr)

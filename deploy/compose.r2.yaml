@@ -1,0 +1,17 @@
+# R2移行済みのAPIを既存の設定とイメージで復旧するときだけ使用します。
+services:
+  mariadb:
+    profiles: [migration]
+  redis:
+    profiles: [cache]
+  api:
+    depends_on: !reset {}
+    environment:
+      READINGS_BACKEND: "${READINGS_BACKEND:-r2}"
+      R2_ENDPOINT: "${R2_ENDPOINT:?R2_ENDPOINT required}"
+      R2_BUCKET: "${R2_BUCKET:?R2_BUCKET required}"
+      R2_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:?R2_ACCESS_KEY_ID required}"
+      R2_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:?R2_SECRET_ACCESS_KEY required}"
+      DATABASE_DSN: ""
+      REDIS_URL: ""
+      REALTIME_SIGNALING_STORE: memory

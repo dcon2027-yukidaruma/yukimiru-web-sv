@@ -26,6 +26,7 @@ docker compose down
 - [デモの起動・実機への切り替え](docs/demo.md)
 - [API・データ形式・判定ロジック](docs/api.md)
 - [Ansible・Traefik・本番運用](docs/production.md)
+- [実測データの更新監視と通知への対応](docs/monitoring.md)
 - [Atlasによるスキーマ管理](docs/database.md)
 
 ## テスト

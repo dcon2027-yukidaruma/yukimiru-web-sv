@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -22,6 +21,7 @@ import (
 
 const historyLimit = 1000
 const cacheLimit = 16 << 20
+const readConcurrency = 16
 
 type objectClient interface {
 	PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error)
@@ -35,9 +35,13 @@ type R2Store struct {
 	mu          sync.Mutex
 	cache       map[string][]byte
 	cacheBytes  int
+	pending     map[string]*objectRead
+	readSlots   chan struct{}
 	probeMu     sync.Mutex
 	lastHealthy time.Time
 }
+
+func (*R2Store) StorageBackend() string { return "r2" }
 
 func NewR2Store(endpoint, bucket, accessKey, secretKey string) *R2Store {
 	client := s3.New(s3.Options{
@@ -59,9 +63,7 @@ func objectKey(sample api.Sample) string {
 	return fmt.Sprintf("%s%020d.json", prefix(sample.DeviceID, sample.Source), int64(1<<63-1)-sample.ObservedAt.UnixMicro())
 }
 
-func (store *R2Store) remember(key string, body []byte) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
+func (store *R2Store) rememberLocked(key string, body []byte) {
 	if _, ok := store.cache[key]; ok || len(body) > cacheLimit {
 		return
 	}
@@ -72,28 +74,6 @@ func (store *R2Store) remember(key string, body []byte) {
 	}
 	store.cache[key] = body
 	store.cacheBytes += len(body)
-}
-
-func (store *R2Store) get(ctx context.Context, key string) ([]byte, error) {
-	store.mu.Lock()
-	body := store.cache[key]
-	store.mu.Unlock()
-	if body != nil {
-		return body, nil
-	}
-	object, err := store.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(store.bucket), Key: aws.String(key)})
-	if err != nil {
-		return nil, err
-	}
-	defer object.Body.Close()
-	body, err = io.ReadAll(io.LimitReader(object.Body, (2<<20)+1))
-	if len(body) > 2<<20 {
-		return nil, errors.New("R2 reading exceeds size limit")
-	}
-	if err == nil {
-		store.remember(key, body)
-	}
-	return body, err
 }
 
 func (store *R2Store) Save(ctx context.Context, sample api.Sample) error {
@@ -107,7 +87,9 @@ func (store *R2Store) Save(ctx context.Context, sample api.Sample) error {
 		ContentType: aws.String("application/json"), IfNoneMatch: aws.String("*"),
 	})
 	if err == nil {
-		store.remember(key, body)
+		store.mu.Lock()
+		store.rememberLocked(key, body)
+		store.mu.Unlock()
 		return nil
 	}
 	var apiError smithy.APIError
@@ -133,18 +115,26 @@ func (store *R2Store) Save(ctx context.Context, sample api.Sample) error {
 }
 
 func (store *R2Store) History(ctx context.Context, device, source string) ([]api.Sample, error) {
-	keys := make([]string, 0, historyLimit)
+	return store.recent(ctx, device, source, historyLimit)
+}
+
+func (store *R2Store) Latest(ctx context.Context, device, source string) ([]api.Sample, error) {
+	return store.recent(ctx, device, source, 1)
+}
+
+func (store *R2Store) recent(ctx context.Context, device, source string, limit int) ([]api.Sample, error) {
+	keys := make([]string, 0, limit)
 	input := &s3.ListObjectsV2Input{Bucket: aws.String(store.bucket), Prefix: aws.String(prefix(device, source))}
-	for len(keys) < historyLimit {
-		input.MaxKeys = aws.Int32(int32(historyLimit - len(keys)))
-		page, err := store.client.ListObjectsV2(ctx, input)
+	for len(keys) < limit {
+		input.MaxKeys = aws.Int32(int32(limit - len(keys)))
+		page, err := store.list(ctx, input)
 		if err != nil {
 			return nil, err
 		}
 		for _, object := range page.Contents {
 			keys = append(keys, aws.ToString(object.Key))
 		}
-		if !aws.ToBool(page.IsTruncated) {
+		if len(keys) == limit || !aws.ToBool(page.IsTruncated) {
 			break
 		}
 		if page.NextContinuationToken == nil {
@@ -156,10 +146,9 @@ func (store *R2Store) History(ctx context.Context, device, source string) ([]api
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var workers sync.WaitGroup
-	const concurrency = 16
-	for offset := range min(concurrency, len(keys)) {
+	for offset := range min(readConcurrency, len(keys)) {
 		workers.Go(func() {
-			for index := offset; index < len(keys) && ctx.Err() == nil; index += concurrency {
+			for index := offset; index < len(keys) && ctx.Err() == nil; index += readConcurrency {
 				body, err := store.get(ctx, keys[index])
 				if err == nil {
 					err = json.Unmarshal(body, &samples[index])
@@ -191,7 +180,7 @@ func (store *R2Store) Ping(ctx context.Context) error {
 	if time.Since(store.lastHealthy) < 30*time.Second {
 		return nil
 	}
-	_, err := store.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	_, err := store.list(ctx, &s3.ListObjectsV2Input{
 		Bucket: aws.String(store.bucket), Prefix: aws.String("readings/v1/"), MaxKeys: aws.Int32(1),
 	})
 	if err == nil {

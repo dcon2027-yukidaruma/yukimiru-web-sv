@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+umask 077
+
+mkdir -p backups
+reserve_kib=1048576
+available_kib=$(df -Pk backups | awk 'NR == 2 {print $4}')
+if [[ ! $available_kib =~ ^[0-9]+$ ]] || (( available_kib <= reserve_kib )); then
+    echo "Cannot reserve 1 GiB of free space for the system on the backup volume." >&2
+    exit 73
+fi
+
+# Bound the stream even if this dump is larger than every previous backup.
+limit=$(( (available_kib - reserve_kib) * 1024 ))
+temporary=$(mktemp "backups/yukimiru-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+# MariaDB's password is expanded by the shell inside the database container.
+# shellcheck disable=SC2016
+if ! docker compose --env-file "${1:-.env}" -f compose.yaml exec -T mariadb sh -ec \
+    'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --user=root --single-transaction --databases yukimiru' \
+    | head -c "$limit" > "$temporary"; then
+    echo "MariaDB dump failed. Check available backup space." >&2
+    exit 74
+fi
+size=$(wc -c < "$temporary")
+if (( size == 0 || size >= limit )); then
+    echo "MariaDB dump was empty or reached the backup space limit." >&2
+    exit 74
+fi
+# Publish a complete dump atomically, without replacing any previous backup.
+ln "$temporary" "$temporary.sql"
