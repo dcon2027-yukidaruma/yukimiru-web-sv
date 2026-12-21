@@ -121,7 +121,7 @@ jobs:
           docker compose -f deploy/compose.yaml -f deploy/compose.direct.yaml config --quiet
       - name: Validate migration checksums
         run: docker run --rm -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate validate --dir file:///migrations
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: Check readings backend transitions
