@@ -9,7 +9,7 @@ permissions:
   pull-requests: write
 
 env:
-  ATLAS_IMAGE: arigaio/atlas:latest@sha256:73d9bb7734bc6b7b48244f6e45cb409e9de5e84858fd480df311f48896550b04
+  ATLAS_IMAGE: arigaio/atlas:0.38.0@sha256:9883fdf5290020022ad0ac91fe20b846d32f93c19f68dfd3cf3b327c3e1b7e1a
 
 jobs:
   authorize:

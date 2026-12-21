@@ -1,0 +1,90 @@
+name: Atlas apply (pull deployment)
+
+on:
+  workflow_call:
+    inputs:
+      digest:
+        description: Digest of the image published by the successful CI jobs
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: yukimiru-production-promotion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require active organization membership
+        env:
+          GH_TOKEN: ${{ secrets.ATLAS_MEMBERS_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: scripts/check-org-membership.sh "$ACTOR" "$TRIGGERING_ACTOR"
+      - name: Verify this is still current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Confirm a tested image already exists for manual apply
+        if: inputs.digest == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # An overall CI run can fail during promotion. The publish job
+          # depends on every mandatory test/build and must have succeeded.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=completed" --jq '.workflow_runs[].id')
+          published=false
+          for run_id in $runs; do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" --jq '.jobs[] | select(.name == "publish" and .conclusion == "success") | .id')
+            if [[ -n "$job" ]]; then
+              published=true
+              break
+            fi
+          done
+          if [[ "$published" != true ]]; then
+            echo "No successful CI publish job for current main. Run CI before retrying Atlas apply." >&2
+            exit 1
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote tested image to production channel
+        env:
+          DIGEST: ${{ inputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
+          if [[ -z "$DIGEST" ]]; then
+            docker pull "$image:$GITHUB_SHA"
+            reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")
+            DIGEST="${reference##*@}"
+          fi
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          # Updating this tag requests both migration and deployment by the VM timer.
+          docker buildx imagetools create --tag "$image:production" "$image@$DIGEST"
+          {
+            echo "## Atlas apply and production deployment"
+            echo
+            echo "Requested release of immutable image $image@$DIGEST."
+            echo
+            echo "The VM timer will check Atlas migration integrity, back up MariaDB, apply pending migrations, and start the new API. This workflow confirms that the release was queued; it does not confirm that the VM has applied it."
+            echo
+            echo "Confirm completion in the VM journal using sudo journalctl -u yukimiru-release.service -n 100."
+          } >> "$GITHUB_STEP_SUMMARY"

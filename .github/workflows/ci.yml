@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  ATLAS_IMAGE: arigaio/atlas:latest@sha256:73d9bb7734bc6b7b48244f6e45cb409e9de5e84858fd480df311f48896550b04
+  ATLAS_IMAGE: arigaio/atlas:0.38.0@sha256:9883fdf5290020022ad0ac91fe20b846d32f93c19f68dfd3cf3b327c3e1b7e1a
   DATABASE_DSN: yukimiru:local-db-password@tcp(127.0.0.1:3306)/yukimiru?parseTime=true&loc=UTC
   REDIS_URL: redis://127.0.0.1:6379/0
 
@@ -148,43 +148,20 @@ jobs:
           context: .
           push: true
           tags: ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv:${{ github.sha }}
-          labels: org.opencontainers.image.source=https://github.com/dcon2027-yukidaruma/yukimiru-web-sv
+          labels: |
+            org.opencontainers.image.source=https://github.com/dcon2027-yukidaruma/yukimiru-web-sv
+            org.opencontainers.image.revision=${{ github.sha }}
   promote:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [publish]
-    runs-on: ubuntu-latest
-    concurrency:
-      group: yukimiru-production-promotion
-      cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Require active organization membership
-        env:
-          GH_TOKEN: ${{ secrets.ATLAS_MEMBERS_TOKEN }}
-          ACTOR: ${{ github.actor }}
-          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-        run: scripts/check-org-membership.sh "$ACTOR" "$TRIGGERING_ACTOR"
-      - name: Verify this is still current main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote tested image to production channel
-        env:
-          DIGEST: ${{ needs.publish.outputs.digest }}
-        run: |
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
-          docker buildx imagetools create --tag "$image:production" "$image@$DIGEST"
+    uses: ./.github/workflows/promote-production.yml
+    with:
+      digest: ${{ needs.publish.outputs.digest }}
+    secrets: inherit
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PROD_DEPLOY_TRANSPORT == 'ssh'
     needs: [publish, promote]
