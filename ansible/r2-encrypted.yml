@@ -1,0 +1,154 @@
+---
+- name: Prepare local encryption and sender keys
+  hosts: yukimiru-production
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Require private network endpoints and a recovery recipient
+      ansible.builtin.assert:
+        that:
+          - backup_source is match('^100[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}$')
+          - backup_peer is match('^100[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}$')
+          - backup_peer != backup_source
+          - backup_recipient is match('^(ssh-ed25519 [A-Za-z0-9+/=]+|age1[a-z0-9]+)$')
+    - name: Install backup dependencies
+      ansible.builtin.apt:
+        name: [age, python3-boto3, python3-jwt]
+        state: present
+    - name: Prepare protected config
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+        owner: root
+        group: root
+      loop:
+        - {path: /etc/yukimiru-r2, mode: '0755'}
+        - {path: /etc/yukimiru-r2/keys, mode: '0700'}
+        - {path: /usr/local/lib/yukimiru-r2, mode: '0755'}
+    - name: Create a local recovery identity
+      ansible.builtin.command:
+        cmd: age-keygen -o /etc/yukimiru-r2/keys/identity
+        creates: /etc/yukimiru-r2/keys/identity
+      no_log: true
+    - name: Read local public recipient
+      ansible.builtin.command: age-keygen -y /etc/yukimiru-r2/keys/identity
+      register: local_recipient
+      changed_when: false
+    - name: Configure both recovery recipients
+      ansible.builtin.copy:
+        dest: /etc/yukimiru-r2/recipients
+        content: |
+          {{ local_recipient.stdout }}
+          {{ backup_recipient }}
+        mode: "0644"
+    - name: Create dedicated transfer key
+      ansible.builtin.command:
+        argv: [/opt/openssh-10.6p2/bin/ssh-keygen, -q, -t, mldsa44-ed25519, -N, '', -f, /etc/yukimiru-r2/keys/sender]
+        creates: /etc/yukimiru-r2/keys/sender
+    - name: Read sender public key
+      ansible.builtin.slurp:
+        src: /etc/yukimiru-r2/keys/sender.pub
+      register: sender
+
+- name: Configure encrypted copy receiver
+  hosts: yukimiru-backup
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read host public key over verified management connection
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_mldsa44_ed25519_key.pub
+      register: receiver
+    - name: Create a dedicated receiver account
+      ansible.builtin.user:
+        name: yukimiru-copy
+        home: /var/lib/yukimiru-r2-receiver
+        create_home: false
+        shell: /bin/sh
+        system: true
+        password_lock: true
+    - name: Protect the command and authorization from the receiver account
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /var/lib/yukimiru-r2-receiver
+        - /var/lib/yukimiru-r2-receiver/.ssh
+        - /usr/local/lib/yukimiru-r2
+    - name: Prepare ciphertext destination
+      ansible.builtin.file:
+        path: /var/lib/yukimiru-r2-copy
+        state: directory
+        owner: yukimiru-copy
+        mode: "0700"
+    - name: Install forced command
+      ansible.builtin.copy:
+        src: ../deploy/r2_copy.py
+        dest: /usr/local/lib/yukimiru-r2/r2_copy.py
+        owner: root
+        mode: "0755"
+    - name: Allow only this sender, origin and command
+      ansible.builtin.copy:
+        dest: /var/lib/yukimiru-r2-receiver/.ssh/authorized_keys
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          restrict,from="{{ backup_source }}",command="/usr/local/lib/yukimiru-r2/r2_copy.py" {{ hostvars['yukimiru-production'].sender.content | b64decode | trim }}
+
+- name: Enable snapshot and check timers
+  hosts: yukimiru-production
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Configure transfer host
+      ansible.builtin.copy:
+        dest: /etc/yukimiru-r2/host
+        content: "{{ backup_peer }}"
+        mode: "0644"
+    - name: Pin the receiver host key
+      ansible.builtin.copy:
+        dest: /etc/yukimiru-r2/known_hosts
+        content: |
+          {{ backup_peer }} {{ hostvars['yukimiru-backup'].receiver.content | b64decode | trim }}
+        mode: "0644"
+    - name: Prepare backup user without login
+      ansible.builtin.user:
+        name: yukimiru-r2
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+    - name: Install snapshot tools
+      ansible.builtin.copy:
+        src: "../deploy/{{ item }}"
+        dest: "/usr/local/lib/yukimiru-r2/{{ item }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop: [r2_backup.py, r2_archive.py, r2_copy.py, r2_session.py, r2_health.py]
+    - name: Install snapshot, health check and offline drill services
+      ansible.builtin.template:
+        src: r2-service.j2
+        dest: "/etc/systemd/system/yukimiru-r2-{{ item.unit }}.service"
+        mode: "0644"
+      loop:
+        - {unit: backup, command: snapshot}
+        - {unit: check, command: check}
+        - {unit: drill, command: drill}
+    - name: Install timers
+      ansible.builtin.copy:
+        src: "../deploy/yukimiru-r2-{{ item }}.timer"
+        dest: "/etc/systemd/system/yukimiru-r2-{{ item }}.timer"
+        mode: "0644"
+      loop: [backup, check]
+    - name: Enable daily snapshots and hourly checks
+      ansible.builtin.systemd_service:
+        name: "yukimiru-r2-{{ item }}.timer"
+        daemon_reload: true
+        enabled: true
+        state: started
+      loop: [backup, check]
