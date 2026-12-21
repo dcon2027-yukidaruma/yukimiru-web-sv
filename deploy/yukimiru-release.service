@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy tested Yukimiru release from GHCR
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/yukimiru-poll-release
+TimeoutStartSec=15min

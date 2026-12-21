@@ -1,0 +1,17 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+ansible
+coverage*
+*.out
+docs
+deploy
+
+coverage/
+*.out
+/yukimiru-api
+*.local.yml
+
+.venv/

@@ -1,0 +1,6 @@
+all:
+  hosts:
+    yukimiru-production:
+      ansible_host: 100.64.0.1
+      ansible_port: 2222
+      ansible_user: deploy

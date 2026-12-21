@@ -1,0 +1,10 @@
+/.env
+/.env.*
+!/.env.example
+/coverage/
+/yukimiru-api
+/ansible/inventory.local.yml
+/ansible/secrets.local.yml
+/ansible/.venv/
+/.atlas-pr/
+/.venv/

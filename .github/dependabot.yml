@@ -1,0 +1,39 @@
+version: 2
+updates:
+  # dailyは平日のみ実行するため、土日も含む毎日のcronを指定します。
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: docker-compose
+    directory: "/deploy"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: pip
+    directory: "/ansible"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo

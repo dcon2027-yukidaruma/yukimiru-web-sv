@@ -1,0 +1,92 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+umask 077
+
+if [[ $# != 2 || ! $1 =~ ^(plan|apply|deploy)$ || ! $2 =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected: plan|apply|deploy sha256:<64 hexadecimal characters>." >&2
+    exit 64
+fi
+operation=$1
+digest=$2
+image="ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv@$digest"
+cd /opt/yukimiru
+exec 9>/run/lock/yukimiru-release.lock
+flock -n 9 || { echo "A release operation is in progress." >&2; exit 75; }
+
+# Load only the known URL-safe password; never source the environment file as code.
+db_password=$(sed -n 's/^DB_PASSWORD=//p' .env)
+[[ $db_password =~ ^[A-Za-z0-9_~-]{16,}$ ]] || exit 78
+db_url="maria://yukimiru:$db_password@mariadb:3306/yukimiru"
+stage=$(mktemp -d /opt/yukimiru/.release.XXXXXXXX)
+container=""
+cleanup() {
+    if [[ -n $container ]]; then
+        docker rm -v "$container" >/dev/null || true
+    fi
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT
+docker pull "$image"
+container=$(docker create "$image")
+mkdir "$stage/migrations"
+# Extract versioned SQL and checksums. Never execute the image to obtain migrations.
+docker cp "$container:/opt/yukimiru/migrations/." "$stage/migrations"
+shopt -s nullglob dotglob
+if [[ ! -f $stage/migrations/atlas.sum || -L $stage/migrations/atlas.sum ]]; then
+    echo "Migration checksum is missing." >&2
+    exit 65
+fi
+for file in "$stage/migrations/"*; do
+    filename=${file##*/}
+    if [[ ! -f $file || -L $file || ! $filename =~ ^(atlas\.sum|[0-9]{14}_[a-zA-Z0-9_-]+\.sql)$ ]]; then
+        echo "Invalid migration directory." >&2
+        exit 65
+    fi
+done
+chown -R root:root "$stage/migrations"
+chmod 0700 "$stage/migrations"
+chmod 0600 "$stage/migrations/"*
+
+compose=(docker compose -f compose.yaml)
+atlas=("${compose[@]}" run --rm -T -v "$stage/migrations:/candidate:ro" atlas)
+run_atlas() {
+    "${atlas[@]}" "$@" 2>&1 | sed "s|$db_password|[redacted]|g"
+}
+"${compose[@]}" up -d --wait mariadb
+run_atlas migrate validate --dir file:///candidate
+run_atlas migrate apply --dry-run --dir file:///candidate --url "$db_url"
+if [[ $operation == plan ]]; then
+    exit 0
+fi
+mkdir -p backups
+backup="backups/yukimiru-$(date -u +%Y%m%dT%H%M%SZ).sql"
+# MariaDB's password is expanded by the shell inside the database container.
+# shellcheck disable=SC2016
+"${compose[@]}" exec -T mariadb sh -ec \
+    'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --user=root --single-transaction --databases yukimiru' > "$backup.tmp"
+mv "$backup.tmp" "$backup"
+run_atlas migrate apply --dir file:///candidate --url "$db_url"
+# Keep the local Atlas directory consistent with the schema that was applied.
+mv migrations "$stage/previous-migrations"
+mv "$stage/migrations" migrations
+if [[ $operation == apply ]]; then
+    exit 0
+fi
+# Preserve the last known image until the new container passes its health check.
+previous_image=$(sed -n 's/^API_IMAGE=//p' .env)
+previous_version=$(sed -n 's/^API_VERSION=//p' .env)
+if ! API_IMAGE="$image" API_VERSION="$digest" "${compose[@]}" up -d --wait --no-deps api; then
+    echo "New application failed its health check; attempting previous image." >&2
+    API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
+    exit 1
+fi
+if ! curl --fail --silent --show-error --max-time 10 --retry 4 --retry-all-errors --retry-delay 2 -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz >/dev/null; then
+    echo "Traefik health check failed; attempting previous image." >&2
+    API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
+    exit 1
+fi
+sed -e "s|^API_IMAGE=.*|API_IMAGE=$image|" -e "s|^API_VERSION=.*|API_VERSION=$digest|" .env > "$stage/env"
+chmod 0600 "$stage/env"
+mv "$stage/env" .env
+echo "Deployed $digest"

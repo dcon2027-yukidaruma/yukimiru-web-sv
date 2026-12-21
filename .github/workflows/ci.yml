@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ATLAS_IMAGE: arigaio/atlas:0.38.0@sha256:9883fdf5290020022ad0ac91fe20b846d32f93c19f68dfd3cf3b327c3e1b7e1a
+  DATABASE_DSN: yukimiru:local-db-password@tcp(127.0.0.1:3306)/yukimiru?parseTime=true&loc=UTC
+  REDIS_URL: redis://127.0.0.1:6379/0
+
+jobs:
+  format-lint-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make fmt-check lint build
+      - run: docker build -t yukimiru-api:ci .
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make test-unit
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: yukimiru
+          MARIADB_USER: yukimiru
+          MARIADB_PASSWORD: local-db-password
+          MARIADB_ROOT_PASSWORD: local-root-password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Initialize disposable schema
+        run: docker run --rm --network host -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dir file:///migrations --url maria://yukimiru:local-db-password@127.0.0.1:3306/yukimiru
+      - run: make test-integration
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: yukimiru
+          MARIADB_USER: yukimiru
+          MARIADB_PASSWORD: local-db-password
+          MARIADB_ROOT_PASSWORD: local-root-password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Initialize disposable schema
+        run: docker run --rm --network host -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dir file:///migrations --url maria://yukimiru:local-db-password@127.0.0.1:3306/yukimiru
+      - run: make test-e2e
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify Compose configurations
+        env:
+          API_IMAGE: yukimiru-api:ci
+          DB_PASSWORD: example-db-password
+          DB_ROOT_PASSWORD: example-root-password
+          REDIS_PASSWORD: example-redis-password
+          INGEST_TOKEN: example-ingest-token-for-ci-only
+        run: |
+          docker compose config --quiet
+          docker compose -f deploy/compose.yaml --profile tunnel --profile observability config --quiet
+          docker compose -f deploy/compose.yaml -f deploy/compose.direct.yaml config --quiet
+      - name: Validate migration checksums
+        run: docker run --rm -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate validate --dir file:///migrations
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check Ansible syntax
+        run: |
+          pip install -r ansible/requirements.txt
+          ansible-playbook -i ansible/inventory.example.yml ansible/deploy.yml --syntax-check
+      - name: Check shell scripts
+        run: shellcheck deploy/yukimiru-release deploy/yukimiru-release-ssh deploy/yukimiru-poll-release scripts/check-org-membership.sh scripts/demo.sh
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [format-lint-build, unit, integration, e2e, infrastructure]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/dcon2027-yukidaruma/yukimiru-web-sv
+            org.opencontainers.image.revision=${{ github.sha }}
+  promote:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [publish]
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: ./.github/workflows/promote-production.yml
+    with:
+      digest: ${{ needs.publish.outputs.digest }}
+    secrets: inherit
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PROD_DEPLOY_TRANSPORT == 'ssh'
+    needs: [publish, promote]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/production-release.yml
+    with:
+      operation: deploy
+      digest: ${{ needs.publish.outputs.digest }}
+    secrets: inherit

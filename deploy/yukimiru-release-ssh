@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+# OpenSSH calls this forced command for the CI key. No shell expansion of client input.
+if [[ ${SSH_ORIGINAL_COMMAND:-} =~ ^(plan|apply|deploy)\ (sha256:[0-9a-f]{64})$ ]]; then
+    exec sudo -n /usr/local/sbin/yukimiru-release "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+fi
+echo "Expected: plan|apply|deploy sha256:<64 hexadecimal characters>." >&2
+exit 64

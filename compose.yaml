@@ -1,0 +1,65 @@
+name: yukimiru-local
+services:
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: yukimiru
+      MARIADB_USER: yukimiru
+      MARIADB_PASSWORD: local-db-password
+      MARIADB_ROOT_PASSWORD: local-root-password
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - mariadb:/var/lib/mysql
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+  atlas:
+    image: arigaio/atlas:0.38.0@sha256:9883fdf5290020022ad0ac91fe20b846d32f93c19f68dfd3cf3b327c3e1b7e1a
+    command: ["migrate", "apply", "--dir", "file:///migrations", "--url", "maria://yukimiru:local-db-password@mariadb:3306/yukimiru"]
+    volumes:
+      - ./migrations:/migrations:ro
+    depends_on:
+      mariadb:
+        condition: service_healthy
+  api:
+    build: .
+    environment:
+      LISTEN_ADDR: ":8080"
+      DATABASE_DSN: "yukimiru:local-db-password@tcp(mariadb:3306)/yukimiru?parseTime=true&loc=UTC"
+      REDIS_URL: "redis://redis:6379/0"
+      CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
+    depends_on:
+      atlas:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  traefik:
+    image: traefik:v3.6
+    command:
+      - --entrypoints.web.address=:8080
+      - --providers.file.filename=/etc/traefik/dynamic.yaml
+      - --accesslog=true
+      - --accesslog.format=json
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/traefik/local.yaml:/etc/traefik/dynamic.yaml:ro
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  mariadb:

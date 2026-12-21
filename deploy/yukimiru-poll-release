@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+repository=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
+docker pull "$repository:production"
+reference=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repository:production" | grep "^$repository@sha256:" | head -1)
+digest=${reference##*@}
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 65
+if grep -Fxq "API_IMAGE=$repository@$digest" /opt/yukimiru/.env; then
+    exit 0
+fi
+exec /usr/local/sbin/yukimiru-release deploy "$digest"

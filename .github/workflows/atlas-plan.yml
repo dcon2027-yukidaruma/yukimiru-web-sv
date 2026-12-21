@@ -1,0 +1,70 @@
+name: Atlas PR plan
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  ATLAS_IMAGE: arigaio/atlas:0.38.0@sha256:9883fdf5290020022ad0ac91fe20b846d32f93c19f68dfd3cf3b327c3e1b7e1a
+
+jobs:
+  authorize:
+    if: github.event.issue.pull_request && (github.event.comment.body == 'atlas plan' || github.event.comment.body == '/atlas plan')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require active organization membership
+        env:
+          GH_TOKEN: ${{ secrets.ATLAS_MEMBERS_TOKEN }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: scripts/check-org-membership.sh "$COMMENTER" "$TRIGGERING_ACTOR"
+  plan:
+    needs: authorize
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: yukimiru
+          MARIADB_USER: yukimiru
+          MARIADB_PASSWORD: local-db-password
+          MARIADB_ROOT_PASSWORD: local-root-password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Checkout pull request merge result
+        uses: actions/checkout@v6
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+          path: .atlas-pr
+          persist-credentials: false
+      - name: Show migration changes from main to PR
+        run: |
+          set -euo pipefail
+          url=maria://yukimiru:local-db-password@127.0.0.1:3306/yukimiru
+          docker run --rm --network host -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dir file:///migrations --url "$url"
+          {
+            echo "### Atlas plan"
+            echo
+            echo "MariaDB 11.4 disposable database initialized from main, then dry-run against the PR."
+            echo '~~~sql'
+            docker run --rm --network host -v "$PWD/.atlas-pr/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dry-run --dir file:///migrations --url "$url"
+            echo '~~~'
+          } > "$RUNNER_TEMP/atlas-plan.md"
+      - name: Post review plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/atlas-plan.md"
