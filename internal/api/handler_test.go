@@ -374,3 +374,41 @@ func TestE2EContract(t *testing.T) {
 	failureContract(t, start(lostStore(t)), device)
 	panicContract(t, start(panicStore{}))
 }
+
+type realtimeRecorder struct {
+	store   *memoryStore
+	updates []Dashboard
+	t       *testing.T
+}
+
+func (recorder *realtimeRecorder) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
+func (recorder *realtimeRecorder) Publish(update Dashboard) {
+	key := update.DeviceID + update.Latest.ObservedAt.Format(time.RFC3339Nano) + update.Source
+	if _, ok := recorder.store.samples[key]; !ok {
+		recorder.t.Fatal("published before durable save")
+	}
+	recorder.updates = append(recorder.updates, update)
+}
+
+func TestUnitRealtimeAfterStorage(t *testing.T) {
+	store := &memoryStore{samples: make(map[string]Sample)}
+	realtime := &realtimeRecorder{store: store, t: t}
+	server := apiServer(store, nil)
+	server.Realtime = realtime
+	send := recorderExchange(server.Handler())
+	body := newSample("roof-01", SourceMeasured, testNow, map[string]Reading{"uart": {Status: "ok", Values: map[string]any{"distance_mm": 100}}})
+	expect(t, send, "POST", "/api/v1/realtime/session", "", "application/json", "{}", 200)
+	store.err = errors.New("storage unavailable")
+	expect(t, send, "POST", "/api/v1/readings", "Bearer secret", "application/json", body, 503)
+	if len(realtime.updates) != 0 {
+		t.Fatal("failed save was published")
+	}
+	store.err = nil
+	expect(t, send, "POST", "/api/v1/readings", "Bearer secret", "application/json", body, 200)
+	if len(realtime.updates) != 1 || realtime.updates[0].Latest.Readings["uart"].Values["distance_mm"] != float64(100) {
+		t.Fatal("missing reading in live publication")
+	}
+}
