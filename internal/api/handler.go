@@ -1,0 +1,187 @@
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"runtime/debug"
+	"time"
+)
+
+const maxBody = 256 << 10
+
+type Reporter interface {
+	Error(error)
+	Request(string, int, time.Duration)
+}
+
+type Server struct {
+	Store       Store
+	Cache       CandidateCache
+	Origins     []string
+	IngestToken string
+	Now         func() time.Time
+	Reporter    Reporter
+}
+
+func (server Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", server.health)
+	mux.HandleFunc("POST /api/v1/readings", server.ingest)
+	mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
+	return server.middleware(mux)
+}
+
+func (server Server) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		recorder := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if recover() != nil {
+				err := errors.New("unexpected HTTP handler panic")
+				slog.Error(err.Error(), "stack", string(debug.Stack()))
+				if server.Reporter != nil {
+					server.Reporter.Error(err)
+				}
+				if !recorder.committed {
+					fail(recorder, http.StatusInternalServerError, "unexpected server error")
+				}
+			}
+			if server.Reporter != nil {
+				server.Reporter.Request(r.Pattern, recorder.status, time.Since(start))
+			}
+		}()
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		origin := r.Header.Get("Origin")
+		w.Header().Add("Vary", "Origin")
+		for _, allowed := range server.Origins {
+			if origin != "" && origin == allowed {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				break
+			}
+		}
+		if r.Method == "OPTIONS" {
+			recorder.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(recorder, r)
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status    int
+	committed bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.committed {
+		return
+	}
+	w.committed = true
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(data []byte) (int, error) {
+	if !w.committed {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func writeJSON(w http.ResponseWriter, code int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}
+
+func fail(w http.ResponseWriter, code int, message string) {
+	writeJSON(w, code, map[string]string{"error": message})
+}
+
+func (server Server) internalError(w http.ResponseWriter, err error) {
+	report := fmt.Errorf("storage operation failed (%T)", err)
+	slog.Error(report.Error())
+	if server.Reporter != nil {
+		server.Reporter.Error(report)
+	}
+	fail(w, http.StatusServiceUnavailable, "storage is unavailable")
+}
+
+func (server Server) health(w http.ResponseWriter, r *http.Request) {
+	if err := server.Store.Ping(r.Context()); err != nil {
+		server.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
+	if server.IngestToken != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+server.IngestToken)) != 1 {
+		fail(w, http.StatusUnauthorized, "invalid ingest token")
+		return
+	}
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/json" {
+		fail(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	decoder.DisallowUnknownFields()
+	var sample Sample
+	if err := decoder.Decode(&sample); err != nil {
+		fail(w, http.StatusBadRequest, "invalid sample JSON")
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		fail(w, http.StatusBadRequest, "expected one JSON document")
+		return
+	}
+	if err := sample.validate(server.Now()); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := server.Store.Save(r.Context(), sample); err != nil {
+		if errors.Is(err, ErrConflict) {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		server.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	device, source := r.URL.Query().Get("device_id"), r.URL.Query().Get("source")
+	if device == "" {
+		device = defaultDevice
+	}
+	if source == "" {
+		source = SourceSimulation
+	}
+	if err := validateSelection(device, source); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	samples, err := server.Store.History(r.Context(), device, source)
+	if err != nil {
+		server.internalError(w, err)
+		return
+	}
+	now := server.Now()
+	dashboard := buildDashboard(device, source, samples, now)
+	dashboard.Candidates = cachedCandidates(r.Context(), server.Cache, dashboard, now)
+	writeJSON(w, http.StatusOK, dashboard)
+}

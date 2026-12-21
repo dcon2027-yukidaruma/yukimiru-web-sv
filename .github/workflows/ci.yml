@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ATLAS_IMAGE: arigaio/atlas:latest@sha256:73d9bb7734bc6b7b48244f6e45cb409e9de5e84858fd480df311f48896550b04
+  DATABASE_DSN: yukimiru:local-db-password@tcp(127.0.0.1:3306)/yukimiru?parseTime=true&loc=UTC
+  REDIS_URL: redis://127.0.0.1:6379/0
+
+jobs:
+  format-lint-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make fmt-check lint build
+      - run: docker build -t yukimiru-api:ci .
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make test-unit
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: yukimiru
+          MARIADB_USER: yukimiru
+          MARIADB_PASSWORD: local-db-password
+          MARIADB_ROOT_PASSWORD: local-root-password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Initialize disposable schema
+        run: docker run --rm --network host -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dir file:///migrations --url maria://yukimiru:local-db-password@127.0.0.1:3306/yukimiru
+      - run: make test-integration
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: yukimiru
+          MARIADB_USER: yukimiru
+          MARIADB_PASSWORD: local-db-password
+          MARIADB_ROOT_PASSWORD: local-root-password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Initialize disposable schema
+        run: docker run --rm --network host -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dir file:///migrations --url maria://yukimiru:local-db-password@127.0.0.1:3306/yukimiru
+      - run: make test-e2e
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify Compose configurations
+        env:
+          API_IMAGE: yukimiru-api:ci
+          DB_PASSWORD: example-db-password
+          DB_ROOT_PASSWORD: example-root-password
+          REDIS_PASSWORD: example-redis-password
+          INGEST_TOKEN: example-ingest-token-for-ci-only
+        run: |
+          docker compose config --quiet
+          docker compose -f deploy/compose.yaml --profile tunnel --profile observability config --quiet
+          docker compose -f deploy/compose.yaml -f deploy/compose.direct.yaml config --quiet
+      - name: Validate migration checksums
+        run: docker run --rm -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate validate --dir file:///migrations
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check Ansible syntax
+        run: |
+          pip install -r ansible/requirements.txt
+          ansible-playbook -i ansible/inventory.example.yml ansible/deploy.yml --syntax-check
+      - name: Check shell scripts
+        run: shellcheck deploy/yukimiru-release deploy/yukimiru-release-ssh deploy/yukimiru-poll-release scripts/check-org-membership.sh
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [format-lint-build, unit, integration, e2e, infrastructure]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/dcon2027-yukidaruma/yukimiru-web-sv
+  promote:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [publish]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: yukimiru-production-promotion
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require active organization membership
+        env:
+          GH_TOKEN: ${{ secrets.ATLAS_MEMBERS_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: scripts/check-org-membership.sh "$ACTOR" "$TRIGGERING_ACTOR"
+      - name: Verify this is still current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote tested image to production channel
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
+          docker buildx imagetools create --tag "$image:production" "$image@$DIGEST"
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PROD_DEPLOY_TRANSPORT == 'ssh'
+    needs: [publish, promote]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/production-release.yml
+    with:
+      operation: deploy
+      digest: ${{ needs.publish.outputs.digest }}
+    secrets: inherit

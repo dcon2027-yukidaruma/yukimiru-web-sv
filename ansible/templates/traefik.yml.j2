@@ -1,0 +1,29 @@
+entryPoints:
+  internal:
+    address: ":8080"
+{% if public_mode == 'direct' %}
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+  websecure:
+    address: ":443"
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "{{ acme_email }}"
+      storage: /letsencrypt/acme.json
+      httpChallenge:
+        entryPoint: web
+{% endif %}
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yaml
+accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop

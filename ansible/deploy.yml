@@ -1,0 +1,275 @@
+---
+- name: Deploy Yukimiru
+  hosts: all
+  become: true
+  vars:
+    deploy_directory: /opt/yukimiru
+    public_mode: tunnel
+    operation: deploy
+    api_local_build: false
+    enable_pull_release: true
+    compose_files: "{{ ['-f', 'compose.yaml'] + (['-f', 'compose.direct.yaml'] if public_mode == 'direct' else []) }}"
+    compose_command: "{{ ['docker', 'compose'] + compose_files }}"
+  tasks:
+    - name: Validate deployment options
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - public_mode in ['tunnel', 'direct', 'private']
+          - operation in ['deploy', 'plan', 'apply']
+          - api_image is defined
+          - db_password is match('^[A-Za-z0-9_~-]{16,}$')
+          - db_root_password is match('^[A-Za-z0-9_~-]{16,}$')
+          - redis_password is match('^[A-Za-z0-9_~-]{16,}$')
+          - ingest_token is match('^[A-Za-z0-9_~-]{32,}$')
+          - public_mode != 'tunnel' or cloudflare_tunnel_token | default('') | length > 0
+          - public_mode != 'direct' or acme_email | default('') | length > 0
+        fail_msg: "Check the deployment variables and required secrets."
+      no_log: true
+
+    - name: Install Docker and Compose from Ubuntu
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - ca-certificates
+          - sudo
+          - curl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Enable Docker
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create protected deployment directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop:
+        - "{{ deploy_directory }}"
+        - "{{ deploy_directory }}/traefik"
+        - "{{ deploy_directory }}/migrations"
+
+    - name: Install Compose files
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/{{ item }}"
+        dest: "{{ deploy_directory }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - compose.yaml
+        - compose.direct.yaml
+
+    - name: Install versioned migrations
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../migrations/"
+        dest: "{{ deploy_directory }}/migrations/"
+        owner: root
+        group: root
+        mode: "0644"
+        directory_mode: "0700"
+
+    - name: Install environment
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ deploy_directory }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Configure Traefik
+      ansible.builtin.template:
+        src: "{{ item.template }}"
+        dest: "{{ deploy_directory }}/traefik/{{ item.target }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - template: traefik.yml.j2
+          target: traefik.yaml
+        - template: dynamic.yml.j2
+          target: dynamic.yaml
+      register: traefik_config
+
+    - name: Start MariaDB and wait for health check
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['up', '-d', '--wait', 'mariadb'] }}"
+        chdir: "{{ deploy_directory }}"
+      changed_when: false
+
+    - name: Back up MariaDB before any migration
+      when: operation in ['deploy', 'apply']
+      block:
+        - name: Prepare backups directory
+          ansible.builtin.file:
+            path: "{{ deploy_directory }}/backups"
+            state: directory
+            mode: "0700"
+        - name: Export consistent database dump
+          ansible.builtin.shell:
+            cmd: |
+              set -e
+              umask 077
+              backup="backups/yukimiru-$(date -u +%Y%m%dT%H%M%SZ).sql"
+              docker compose -f compose.yaml exec -T mariadb sh -ec \
+                'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --user=root --single-transaction --databases yukimiru' > "$backup.tmp"
+              mv "$backup.tmp" "$backup"
+            chdir: "{{ deploy_directory }}"
+          changed_when: true
+          no_log: true
+
+    - name: Show pending database migration
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['run', '--rm', '-T', 'atlas', 'migrate', 'apply', '--dry-run', '--dir', 'file:///migrations', '--url', 'maria://yukimiru:' ~ db_password ~ '@mariadb:3306/yukimiru'] }}"
+        chdir: "{{ deploy_directory }}"
+      changed_when: false
+      register: atlas_plan
+      no_log: true
+
+    - name: Publish database migration plan without credentials
+      ansible.builtin.debug:
+        msg: "{{ atlas_plan.stdout }}"
+
+    - name: Apply pending database migration
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['run', '--rm', '-T', 'atlas'] }}"
+        chdir: "{{ deploy_directory }}"
+      when: operation in ['deploy', 'apply']
+      register: atlas_apply
+      changed_when: "'No migration files to execute' not in atlas_apply.stdout"
+      no_log: true
+
+    - name: Update application
+      when: operation == 'deploy'
+      block:
+        - name: Authenticate to GHCR for private image
+          ansible.builtin.command:
+            argv: ['docker', 'login', 'ghcr.io', '-u', "{{ ghcr_read_user }}", '--password-stdin']
+            stdin: "{{ ghcr_read_token }}"
+          when: ghcr_read_token | default('') | length > 0
+          changed_when: false
+          no_log: true
+
+        - name: Pull application image
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['pull', 'api'] }}"
+            chdir: "{{ deploy_directory }}"
+          when: not api_local_build | bool
+          changed_when: false
+
+        - name: Start application and reverse proxy
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['up', '-d', '--wait', '--remove-orphans'] }}"
+            chdir: "{{ deploy_directory }}"
+          changed_when: true
+
+        - name: Restart Traefik when configuration has changed
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['restart', 'traefik'] }}"
+            chdir: "{{ deploy_directory }}"
+          when: traefik_config.changed
+          changed_when: true
+
+        - name: Check the API through Traefik
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8080/healthz
+            headers:
+              Host: api.yukimiru.iy0306.com
+            status_code: 200
+          register: api_health
+          until: api_health.status == 200
+          retries: 12
+          delay: 5
+
+    - name: Install release wrapper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/yukimiru-release"
+        dest: /usr/local/sbin/yukimiru-release
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install production image polling command
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/yukimiru-poll-release"
+        dest: /usr/local/sbin/yukimiru-poll-release
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install pull deployment systemd units
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - yukimiru-release.service
+        - yukimiru-release.timer
+
+    - name: Configure pull deployment timer
+      ansible.builtin.systemd_service:
+        name: yukimiru-release.timer
+        daemon_reload: true
+        enabled: "{{ enable_pull_release | bool }}"
+        state: "{{ 'started' if enable_pull_release | bool else 'stopped' }}"
+      when: operation == 'deploy'
+
+    - name: Configure CI deployment account
+      when: deploy_ci_public_key | default('') | length > 0
+      block:
+        - name: Validate CI public key
+          ansible.builtin.assert:
+            that:
+              - deploy_ci_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?$')
+
+        - name: Create limited deployment account
+          ansible.builtin.user:
+            name: yukimiru-deploy
+            shell: /bin/bash
+            create_home: true
+            password_lock: true
+
+        - name: Prepare authorized keys directory
+          ansible.builtin.file:
+            path: /home/yukimiru-deploy/.ssh
+            state: directory
+            owner: yukimiru-deploy
+            group: yukimiru-deploy
+            mode: "0700"
+
+        - name: Restrict key to tailnet and the deployment command
+          ansible.builtin.copy:
+            dest: /home/yukimiru-deploy/.ssh/authorized_keys
+            content: |
+              from="100.64.0.0/10",restrict,command="/usr/local/bin/yukimiru-release-ssh" {{ deploy_ci_public_key }}
+            owner: yukimiru-deploy
+            group: yukimiru-deploy
+            mode: "0600"
+
+        - name: Install SSH command gateway
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../deploy/yukimiru-release-ssh"
+            dest: /usr/local/bin/yukimiru-release-ssh
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Restrict passwordless sudo to release wrapper
+          ansible.builtin.copy:
+            dest: /etc/sudoers.d/yukimiru-release
+            content: "yukimiru-deploy ALL=(root) NOPASSWD: /usr/local/sbin/yukimiru-release\n"
+            owner: root
+            group: root
+            mode: "0440"
+            validate: /usr/sbin/visudo -cf %s

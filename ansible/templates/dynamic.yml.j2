@@ -1,0 +1,19 @@
+http:
+  routers:
+    api-internal:
+      rule: Host(`api.yukimiru.iy0306.com`)
+      entryPoints: [internal]
+      service: api
+{% if public_mode == 'direct' %}
+    api:
+      rule: Host(`api.yukimiru.iy0306.com`)
+      entryPoints: [websecure]
+      service: api
+      tls:
+        certResolver: letsencrypt
+{% endif %}
+  services:
+    api:
+      loadBalancer:
+        servers:
+          - url: http://api:8080

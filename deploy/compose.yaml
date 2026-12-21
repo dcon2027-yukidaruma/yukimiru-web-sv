@@ -1,0 +1,124 @@
+name: yukimiru
+services:
+  mariadb:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: yukimiru
+      MARIADB_USER: yukimiru
+      MARIADB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD required}"
+      MARIADB_ROOT_PASSWORD: "${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD required}"
+      MARIADB_ROOT_HOST: localhost
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - mariadb:/var/lib/mysql
+    networks: [data]
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD required}"
+    command:
+      - sh
+      - -ec
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no --maxmemory 128mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+  atlas:
+    image: arigaio/atlas:latest@sha256:73d9bb7734bc6b7b48244f6e45cb409e9de5e84858fd480df311f48896550b04
+    profiles: [migration]
+    command: ["migrate", "apply", "--dir", "file:///migrations", "--url", "maria://yukimiru:${DB_PASSWORD:?DB_PASSWORD required}@mariadb:3306/yukimiru"]
+    volumes:
+      - ./migrations:/migrations:ro
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    networks: [data]
+  api:
+    image: "${API_IMAGE:?API_IMAGE required}"
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: ":8080"
+      DATABASE_DSN: "yukimiru:${DB_PASSWORD:?DB_PASSWORD required}@tcp(mariadb:3306)/yukimiru?parseTime=true&loc=UTC"
+      REDIS_URL: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required}@redis:6379/0"
+      CORS_ORIGINS: https://yukimiru.iy0306.com
+      INGEST_TOKEN: "${INGEST_TOKEN:?INGEST_TOKEN required}"
+      SENTRY_DSN: "${SENTRY_DSN:-}"
+      DD_ENV: production
+      DD_SERVICE: yukimiru-api
+      DD_VERSION: "${API_VERSION:-unknown}"
+      DD_AGENT_HOST: "${DD_AGENT_HOST:-}"
+      DD_DOGSTATSD_PORT: "8125"
+    labels:
+      com.datadoghq.tags.env: production
+      com.datadoghq.tags.service: yukimiru-api
+      com.datadoghq.tags.version: "${API_VERSION:-unknown}"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [edge, data]
+  traefik:
+    image: traefik:v3.6
+    restart: unless-stopped
+    command: ["--configFile=/etc/traefik/traefik.yaml"]
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - ./traefik:/etc/traefik:ro
+      - acme:/letsencrypt
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [edge]
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.0
+    restart: unless-stopped
+    profiles: [tunnel]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on:
+      - traefik
+    networks: [edge]
+  datadog:
+    image: registry.datadoghq.com/agent:7
+    restart: unless-stopped
+    profiles: [observability]
+    environment:
+      DD_API_KEY: "${DD_API_KEY:-}"
+      DD_SITE: "${DD_SITE:-us5.datadoghq.com}"
+      DD_ENV: production
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
+      DD_APM_ENABLED: "true"
+      DD_APM_NON_LOCAL_TRAFFIC: "true"
+    pid: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro
+    networks: [edge]
+networks:
+  edge:
+  data:
+    internal: true
+volumes:
+  mariadb:
+  acme:

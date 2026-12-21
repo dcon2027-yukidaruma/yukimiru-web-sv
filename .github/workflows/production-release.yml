@@ -1,0 +1,93 @@
+name: Production release and Atlas operation
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        type: string
+        required: true
+      digest:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Atlas operation on the current main image
+        type: choice
+        options: [plan, apply]
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: yukimiru-production
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require active organization membership
+        env:
+          GH_TOKEN: ${{ secrets.ATLAS_MEMBERS_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: scripts/check-org-membership.sh "$ACTOR" "$TRIGGERING_ACTOR"
+  release:
+    needs: authorize
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Verify deployment is still current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Resolve published main image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
+          [[ "$OPERATION" =~ ^(plan|apply|deploy)$ ]]
+          if [[ -z "$DIGEST" ]]; then
+            printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            docker pull "$image:$GITHUB_SHA"
+            reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")
+            DIGEST="${reference##*@}"
+          fi
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'digest=%s\noperation=%s\n' "$DIGEST" "$OPERATION" >> "$GITHUB_OUTPUT"
+      - name: Connect to the deployment tailnet
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: ${{ vars.TS_DEPLOY_TAG || 'tag:ci' }}
+      - name: Release through the scoped SSH command
+        env:
+          PROD_HOST: ${{ secrets.PROD_SSH_HOST }}
+          PROD_PORT: ${{ secrets.PROD_SSH_PORT }}
+          PROD_USER: ${{ secrets.PROD_SSH_USER }}
+          PROD_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          OPERATION: ${{ steps.image.outputs.operation }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$PROD_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$PROD_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -i "$ssh_dir/key" -p "$PROD_PORT" -l "$PROD_USER" "$PROD_HOST" "$OPERATION $DIGEST"
