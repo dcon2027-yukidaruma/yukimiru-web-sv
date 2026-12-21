@@ -123,7 +123,7 @@ jobs:
           pip install -r ansible/requirements.txt
           ansible-playbook -i ansible/inventory.example.yml ansible/deploy.yml --syntax-check
       - name: Check shell scripts
-        run: shellcheck deploy/yukimiru-release deploy/yukimiru-release-ssh deploy/yukimiru-poll-release scripts/check-org-membership.sh
+        run: shellcheck deploy/yukimiru-release deploy/yukimiru-release-ssh deploy/yukimiru-poll-release scripts/check-org-membership.sh scripts/demo.sh
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [format-lint-build, unit, integration, e2e, infrastructure]

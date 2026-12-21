@@ -61,6 +61,8 @@ if [[ $operation == plan ]]; then
 fi
 mkdir -p backups
 backup="backups/yukimiru-$(date -u +%Y%m%dT%H%M%SZ).sql"
+# MariaDB's password is expanded by the shell inside the database container.
+# shellcheck disable=SC2016
 "${compose[@]}" exec -T mariadb sh -ec \
     'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --user=root --single-transaction --databases yukimiru' > "$backup.tmp"
 mv "$backup.tmp" "$backup"
