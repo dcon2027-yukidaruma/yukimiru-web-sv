@@ -1,0 +1,24 @@
+name: 進捗管理 完了通知
+
+on:
+  workflow_dispatch:
+  issues:
+    types: [closed, reopened]
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'issues' ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.merged)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: 進捗管理の確認を起動
+        env:
+          GH_TOKEN: ${{ secrets.PROGRESS_DISPATCH_TOKEN }}
+        run: gh workflow run project-progress.yml --repo dcon2027-yukidaruma/op --ref main
