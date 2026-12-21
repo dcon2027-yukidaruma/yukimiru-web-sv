@@ -1,8 +1,4 @@
 version: 2
-registries:
-  datadog:
-    type: docker-registry
-    url: https://registry.datadoghq.com
 updates:
   # dailyは平日のみ実行するため、土日も含む毎日のcronを指定します。
   - package-ecosystem: gomod
@@ -23,10 +19,9 @@ updates:
       interval: cron
       cronjob: "0 6 * * *"
       timezone: Asia/Tokyo
+  # Datadogの公開レジストリへの匿名アクセスは組織のPrivate registries設定で許可します。
   - package-ecosystem: docker-compose
     directory: "/deploy"
-    registries:
-      - datadog
     schedule:
       interval: cron
       cronjob: "0 6 * * *"
