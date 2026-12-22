@@ -88,6 +88,7 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 		mux.HandleFunc("POST /api/v1/readings", server.ingest)
 		mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
 		mux.HandleFunc("GET /api/v1/history", server.history)
+		mux.HandleFunc("GET /api/v1/history/view", server.historyView)
 		mux.HandleFunc("GET /api/v1/weather", server.weather)
 	}
 	if server.Mode != ServiceAPI {
