@@ -1,7 +1,7 @@
 name: yukimiru
 services:
   mariadb:
-    image: mariadb:11.4
+    image: mariadb:13.1
     restart: unless-stopped
     environment:
       MARIADB_DATABASE: yukimiru
