@@ -27,6 +27,7 @@ type historyPayload struct {
 	LatestEntry *historyEntry  `json:"latest_entry"`
 	Revision    string         `json:"revision"`
 	Sync        bool           `json:"sync"`
+	Limited     bool           `json:"history_limited"`
 	Unchanged   bool           `json:"unchanged"`
 }
 
@@ -124,6 +125,40 @@ func TestUnitHistory(t *testing.T) {
 	expect(t, send, "GET", base+"&keys="+historySuffix(older), "", "", "", 503)
 	mock.ExpectQuery(recordQuery).WithArgs("unit", SourceMeasured, 101).WillReturnError(sql.ErrConnDone)
 	expect(t, send, "GET", base, "", "", "", 503)
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitHistoryFullSync(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	base := "/api/v1/history?device_id=unit&source=measured&sync=1"
+	send := recorderExchange(apiServer(MariaStore{DB: db}, nil).Handler())
+	metadata := func() *sqlmock.Rows {
+		rows := sqlmock.NewRows([]string{"observed_at", "etag", "size"})
+		for i := 0; i <= historyLimit; i++ {
+			rows.AddRow(testNow.Add(-time.Duration(i)*time.Second), "etag", 100)
+		}
+		return rows
+	}
+	mock.ExpectQuery("SELECT observed_at, SHA2").WithArgs("unit", SourceMeasured, historyLimit+1).WillReturnRows(metadata())
+	legacy := readHistory(t, send, base+"&revision=")
+	if !legacy.Limited || len(legacy.Entries) != historyLimit {
+		t.Fatal("legacy manifest limit changed")
+	}
+	mock.ExpectQuery("SELECT observed_at, SHA2.*ORDER BY observed_at DESC$").WithArgs("unit", SourceMeasured).WillReturnRows(metadata())
+	full := readHistory(t, send, base+"&full=1&revision=")
+	if full.Limited || len(full.Entries) != historyLimit+1 || full.Entries[historyLimit][0] != historySuffix(testNow.Add(-time.Duration(historyLimit)*time.Second)) {
+		t.Fatal("full manifest omitted the oldest entry")
+	}
+	mock.ExpectQuery("SELECT observed_at, SHA2.*ORDER BY observed_at DESC$").WithArgs("unit", SourceMeasured).WillReturnRows(metadata())
+	if !readHistory(t, send, base+"&full=1&revision="+url.QueryEscape(historyRevision(full.Entries, false))).Unchanged {
+		t.Fatal("full revision not recognized")
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
