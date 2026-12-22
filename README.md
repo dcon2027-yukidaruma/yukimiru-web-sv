@@ -31,7 +31,7 @@ docker compose down
 
 ## テスト
 
-Go 1.26以降を用意します。`make fmt-check lint build test-unit`を実行して、整形・静的解析・ビルド・単体テストを確認できます。
+Go 1.27.5以降を用意します。`make fmt-check lint build test-unit`を実行して、整形・静的解析・ビルド・単体テストを確認できます。
 
 結合テストとE2Eテストは専用のMariaDB、RedisおよびAtlasで適用済みのスキーマを使用します。CIではそれぞれ別のデータベースを用意し、全てのテスト群でステートメントカバレッジ80%以上を必須にしています。
 
