@@ -1,6 +1,6 @@
 module github.com/dcon2027-yukidaruma/yukimiru-web-sv
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/DataDog/datadog-go/v5 v5.9.1
