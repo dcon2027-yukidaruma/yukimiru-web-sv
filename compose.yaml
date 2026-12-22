@@ -1,7 +1,7 @@
 name: yukimiru-local
 services:
   mariadb:
-    image: mariadb:11.4
+    image: mariadb:13.1
     environment:
       MARIADB_DATABASE: yukimiru
       MARIADB_USER: yukimiru
