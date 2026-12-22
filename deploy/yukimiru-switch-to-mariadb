@@ -6,7 +6,8 @@ source_dir=$(dirname -- "$(readlink -f -- "$0")")
 cd /opt/yukimiru
 exec 9>/run/lock/yukimiru-release.lock
 flock -n 9 || { echo 'Another release is in progress.' >&2; exit 75; }
-compose=(docker compose --env-file .env -f compose.yaml)
+compose=(docker compose --env-file .env -f compose.yaml --profile green)
+active_slot=$(/usr/local/sbin/yukimiru-api-slot active)
 [[ $(sed -n 's/^READINGS_BACKEND=//p' .env) == r2 ]] || { echo 'Expected active R2 backend.' >&2; exit 78; }
 for unit in yukimiru-mariadb-backup.service yukimiru-mariadb-backup.timer; do
     [[ -f $source_dir/$unit ]] || { echo 'Backup unit is missing.' >&2; exit 78; }
@@ -28,7 +29,7 @@ cleanup() {
     if [[ $paused == true ]]; then
         if [[ $committed == false && $stopped == true ]]; then
             echo 'Reopening the previous R2 backend.'
-            "${compose[@]}" up -d --wait api || status=1
+            "${compose[@]}" up -d --wait "$active_slot" || status=1
         fi
         "${compose[@]}" up -d --wait cloudflared || status=1
     fi
@@ -66,12 +67,12 @@ chmod 0600 "$candidate"
 paused=true
 "${compose[@]}" stop cloudflared
 stopped=true
-"${compose[@]}" stop api
+"${compose[@]}" stop api api-green
 "${compose[@]}" run --rm --no-deps -T api restore-readings
 /usr/local/sbin/yukimiru-backup-mariadb
 
-candidate_compose=(docker compose --env-file "$candidate" -f compose.yaml)
-"${candidate_compose[@]}" up -d --wait api
+candidate_compose=(docker compose --env-file "$candidate" -f compose.yaml --profile green)
+"${candidate_compose[@]}" up -d --wait "$active_slot"
 curl -fsS --max-time 10 -H 'Host: api.yukimiru.iy0306.com' 'http://127.0.0.1:8080/healthz' >/dev/null
 curl -fsS --max-time 10 -D "$headers" -o "$body" -H 'Host: api.yukimiru.iy0306.com' 'http://127.0.0.1:8080/api/v1/history?device_id=roof-01&source=measured&sync=1&revision='
 grep -qi '^X-Yukimiru-History-Backend: mariadb' "$headers"

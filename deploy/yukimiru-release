@@ -103,43 +103,9 @@ mv "$stage/migrations" migrations
 if [[ $operation == apply ]]; then
     exit 0
 fi
-check_api() {
-    curl --fail --silent --show-error --max-time 10 --retry 4 --retry-all-errors --retry-delay 2 \
-        -H 'Host: api.yukimiru.iy0306.com' http://127.0.0.1:8080/healthz >/dev/null
-}
-record_image() {
-    sed -e "s|^API_IMAGE=.*|API_IMAGE=$1|" -e "s|^API_VERSION=.*|API_VERSION=$2|" .env > "$stage/env"
-    chmod 0600 "$stage/env"
-    mv "$stage/env" .env
-}
-
-# Preserve the last known image until the new container passes its health check.
-previous_image=$(sed -n 's/^API_IMAGE=//p' .env)
-previous_version=$(sed -n 's/^API_VERSION=//p' .env)
-# An older plan/apply could have recorded an unrelated image. Trust a different
-# running version as a rollback target only after independently verifying it.
-api_id=$("${compose[@]}" ps -q api)
-if [[ -n $api_id ]]; then
-    active=$(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$api_id")
-    live_image=${active% healthy}
-    if [[ $active == *" healthy" && $live_image != "$previous_image" && $live_image != "$image" &&
-          $live_image =~ ^[[:alnum:]_./:@-]+$ ]] && check_api; then
-        previous_image=$live_image
-        previous_version=$(docker inspect --format '{{index .Config.Labels "com.datadoghq.tags.version"}}' "$api_id")
-        [[ $previous_version =~ ^[[:alnum:]_.:+-]+$ ]] || previous_version=unknown
-        record_image "$previous_image" "$previous_version"
-    fi
-fi
-if ! API_IMAGE="$image" API_VERSION="$digest" "${compose[@]}" up -d --wait --no-deps api; then
-    echo "New application failed its health check; attempting previous image." >&2
-    API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
-    exit 1
-fi
-if ! check_api; then
-    echo "Traefik health check failed; attempting previous image." >&2
-    API_IMAGE="$previous_image" API_VERSION="$previous_version" "${compose[@]}" up -d --wait --no-deps api || true
-    exit 1
-fi
-record_image "$image" "$digest"
+# Stage the image without changing the environment of the serving slot.
+sed -e "s|^API_IMAGE=.*|API_IMAGE=$image|" -e "s|^API_VERSION=.*|API_VERSION=$digest|" .env > "$stage/env"
+chmod 0600 "$stage/env"
+/usr/local/sbin/yukimiru-api-slot deploy "$stage/env" || exit 1
 rm -f -- "$state"
 echo "Deployed $digest"

@@ -42,7 +42,7 @@ services:
       mariadb:
         condition: service_healthy
     networks: [data]
-  api:
+  api: &api
     image: "${API_IMAGE:?API_IMAGE required}"
     user: "10001:10001"
     cap_drop: [ALL]
@@ -84,6 +84,9 @@ services:
       timeout: 3s
       retries: 20
     networks: [edge, data]
+  api-green:
+    <<: *api
+    profiles: [green]
   traefik:
     image: traefik:v3.6
     restart: unless-stopped
@@ -93,9 +96,6 @@ services:
     volumes:
       - ./traefik:/etc/traefik:ro
       - acme:/letsencrypt
-    depends_on:
-      api:
-        condition: service_healthy
     networks: [edge]
   cloudflared:
     image: cloudflare/cloudflared:2026.12.2

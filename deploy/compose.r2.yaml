@@ -6,7 +6,7 @@ services:
     profiles: [cache]
   api:
     depends_on: !reset {}
-    environment:
+    environment: &r2_environment
       READINGS_BACKEND: "${READINGS_BACKEND:-r2}"
       R2_ENDPOINT: "${R2_ENDPOINT:?R2_ENDPOINT required}"
       R2_BUCKET: "${R2_BUCKET:?R2_BUCKET required}"
@@ -15,3 +15,6 @@ services:
       DATABASE_DSN: ""
       REDIS_URL: ""
       REALTIME_SIGNALING_STORE: memory
+  api-green:
+    depends_on: !reset {}
+    environment: *r2_environment
