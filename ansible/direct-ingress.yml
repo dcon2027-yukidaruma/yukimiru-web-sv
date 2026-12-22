@@ -1,0 +1,103 @@
+---
+- name: Configure direct HTTPS ingress for an existing deployment
+  hosts: all
+  become: true
+  vars:
+    deploy_directory: /opt/yukimiru
+    public_mode: direct
+    retire_tunnel: false
+    compose_command:
+      - docker
+      - compose
+      - --env-file
+      - "{{ deploy_directory }}/.env"
+      - -f
+      - compose.yaml
+      - -f
+      - compose.direct.yaml
+  tasks:
+    - name: Check required variables and existing deployment
+      ansible.builtin.assert:
+        that:
+          - public_mode == 'direct'
+          - acme_email | default('') | length > 0
+    - name: Check deployment environment file
+      ansible.builtin.stat:
+        path: "{{ deploy_directory }}/.env"
+      register: current_env
+    - name: Require an existing deployment
+      ansible.builtin.assert:
+        that: current_env.stat.exists and current_env.stat.isreg
+
+    - name: Install direct ingress Compose configuration
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/compose.direct.yaml"
+        dest: "{{ deploy_directory }}/compose.direct.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+    - name: Render direct Traefik configuration
+      ansible.builtin.template:
+        src: "{{ item.template }}"
+        dest: "{{ deploy_directory }}/traefik/{{ item.target }}"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      loop:
+        - template: traefik.yml.j2
+          target: traefik.yaml
+        - template: dynamic.yml.j2
+          target: dynamic.yaml
+      register: ingress_config
+    - name: Publish ports without restarting the API or database
+      ansible.builtin.command:
+        argv: "{{ ['flock', '-w', '120', '/run/lock/yukimiru-release.lock'] + compose_command + ['up', '-d', '--no-deps', '--pull', 'never', 'traefik'] }}"
+        chdir: "{{ deploy_directory }}"
+      register: compose_update
+      changed_when: "'Started' in compose_update.stderr or 'Recreated' in compose_update.stderr or 'Created' in compose_update.stderr"
+    - name: Reload Traefik if configuration changed without recreation
+      ansible.builtin.command:
+        argv: "{{ ['flock', '-w', '120', '/run/lock/yukimiru-release.lock'] + compose_command + ['restart', 'traefik'] }}"
+        chdir: "{{ deploy_directory }}"
+      when: ingress_config.changed and not compose_update.changed
+      changed_when: true
+    - name: Check the existing API through Traefik
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/healthz
+        headers:
+          Host: api.yukimiru.iy0306.com
+      register: health
+      until: health.status == 200
+      retries: 12
+      delay: 5
+    - name: Check HTTP to HTTPS redirection
+      ansible.builtin.uri:
+        url: http://127.0.0.1/healthz
+        headers:
+          Host: api.yukimiru.iy0306.com
+        follow_redirects: none
+        status_code: [301, 308]
+
+    - name: Retire the tunnel after the public HTTPS endpoint has been verified
+      when: retire_tunnel | bool
+      block:
+        - name: Verify direct TLS using the locally published port and trusted certificate
+          ansible.builtin.command:
+            argv: [curl, --fail, --silent, --show-error, --max-time, "10", --resolve, "api.yukimiru.iy0306.com:443:127.0.0.1", "https://api.yukimiru.iy0306.com/healthz"]
+          changed_when: false
+        - name: Read only the enabled Compose profiles
+          ansible.builtin.command: sed -n 's/^COMPOSE_PROFILES=//p' {{ deploy_directory }}/.env
+          register: current_profiles
+          changed_when: false
+        - name: Stop the old tunnel and disable its profile under the release lock
+          ansible.builtin.command:
+            argv: "{{ ['flock', '-w', '120', '/run/lock/yukimiru-release.lock', 'sh', '-ec', retire_command, 'direct-ingress'] + compose_command }}"
+            chdir: "{{ deploy_directory }}"
+          vars:
+            retire_command: |
+              "$@" --profile tunnel stop cloudflared
+              sed -i '/^COMPOSE_PROFILES=/ { s/=tunnel,/=/; s/,tunnel$//; s/=tunnel$/=/; }' .env
+          when: "'tunnel' in current_profiles.stdout.split(',')"
+          changed_when: true
+          no_log: true

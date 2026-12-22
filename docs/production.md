@@ -4,11 +4,10 @@
 
 ```mermaid
 flowchart LR
-    Pi["Raspberry Pi"] -->|"定期送信・HTTPS"| Worker["Cloudflare Worker"]
-    Browser["Webブラウザー"] -->|"HTTPS"| Worker
+    Pi["Raspberry Pi"] -->|"定期送信・HTTPS"| Traefik["Traefik"]
+    Browser["Webブラウザー"] -->|"静的サイトHTTPS"| Worker["Cloudflare Worker"]
+    Browser -->|"API HTTPS"| Traefik
     Worker --> R2["R2 / 静的ファイル"]
-    Worker -->|"HTTPS API"| Tunnel["Cloudflare Tunnel"]
-    Tunnel --> Traefik["Traefik"]
     Traefik --> API["Go API"]
     API -->|"計測履歴の保存・取得"| DB[("MariaDB")]
     API -->|"WebRTC DataChannel"| SFU["Cloudflare Realtime SFU"]
@@ -100,7 +99,7 @@ Ansibleは操作ごとに権限`0600`の一時ファイルを作成し、Compose
 
 VMにビルド済みのローカルイメージがある場合は、`-e api_image=yukimiru-api:local -e api_local_build=true`を使用できます。イメージのタグを実際のものに置き換えてください。
 
-## Cloudflare Tunnel
+## 旧Cloudflare Tunnel構成
 
 `public_mode: tunnel`を使います。CloudflareのZero Trustダッシュボードでリモート管理のトンネル`yukimiru-api`を作成します。公開ホスト名とオリジンサービスを次のとおり設定します。
 
@@ -125,7 +124,18 @@ curl -f https://api.yukimiru.iy0306.com/healthz
 
 公開準備中は`public_mode: private`でローカルループバックのみを利用できます。
 
-VMの80番および443番ポートが外部から到達できる場合には、`public_mode: direct`を選べます。DNSのAまたはAAAAレコードをVMの公開アドレスに設定し、`acme_email`を指定します。TraefikはLet's Encryptの証明書を取得してHTTPSリクエストを処理します。Cloudflareのプロキシを使う場合は証明書の発行が可能なことを確認し、SSL/TLSモードをFull (strict)に設定します。
+## 直接HTTPS公開
+
+本番では`public_mode: direct`を使用します。DNSのAレコードをVMの公開アドレスに向け、Cloudflareのプロキシを無効にします。Traefikが80番をHTTPSへリダイレクトし、443番でLet's Encryptの証明書を使用します。`acme_email`を設定し、両ポートを外部から到達可能にしてください。APIドメインはWorkerに登録しません。
+
+稼働中のTunnel構成から切り替える場合は、APIやデータベースを再配備せず、`ansible/direct-ingress.yml`でTraefikを準備します。
+
+```bash
+ansible-playbook -i ansible/inventory.local.yml ansible/direct-ingress.yml -e acme_email=OPERATOR_EMAIL
+```
+
+外部からTCP 80/443へ到達できることを確認し、APIドメインをWorkerから解除してDNSのみのAレコードを登録します。DNSの反映後、必要に応じてTraefikを再起動してACME認証を再試行します。証明書が有効になり`curl -fsS https://api.yukimiru.iy0306.com/healthz`が成功したら、`-e retire_tunnel=true`を付けて同じプレイブックを再実行します。旧Tunnelのコンテナーを停止し、環境ファイルからTunnelプロファイルを外します。通常のAnsible配備では`public_mode: direct`を指定してください。
+
 
 ## デプロイ
 
