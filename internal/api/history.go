@@ -69,12 +69,12 @@ type historyQuery struct {
 	start, end, before, cursor time.Time
 	limit                      int
 	keys                       []time.Time
-	sync                       bool
+	sync, full                 bool
 	known                      *string
 }
 
 func parseHistoryQuery(query url.Values, current selection) (historyQuery, error) {
-	result := historyQuery{limit: historyPageSize, sync: query.Get("sync") == "1"}
+	result := historyQuery{limit: historyPageSize, sync: query.Get("sync") == "1", full: query.Get("full") == "1"}
 	if query.Has("keys") {
 		for _, name := range []string{"cursor", "before", "start", "end", "sync", "revision", "limit"} {
 			if query.Has(name) {
@@ -245,8 +245,11 @@ func (reader historyReader) window(ctx context.Context, query historyQuery, limi
 			args = append(args, at)
 		}
 	}
-	statement += " ORDER BY observed_at DESC LIMIT ?"
-	args = append(args, limit)
+	statement += " ORDER BY observed_at DESC"
+	if limit > 0 {
+		statement += " LIMIT ?"
+		args = append(args, limit)
+	}
 	return reader.query(ctx, statement, args, metadata)
 }
 
@@ -328,12 +331,19 @@ func (reader historyReader) response(ctx context.Context, query historyQuery) (m
 	}
 	var revision string
 	if query.known != nil {
-		rows, err := reader.window(ctx, query, historyLimit+1, true)
+		limit := historyLimit + 1
+		if query.sync && query.full {
+			limit = 0
+		}
+		rows, err := reader.window(ctx, query, limit, true)
 		if err != nil {
 			return nil, err
 		}
-		limited := len(rows) > historyLimit
-		entries := historyEntries(rows[:min(len(rows), historyLimit)])
+		limited := limit > 0 && len(rows) > historyLimit
+		if limited {
+			rows = rows[:historyLimit]
+		}
+		entries := historyEntries(rows)
 		revision = historyRevision(entries, limited)
 		if query.sync {
 			latest := rows
