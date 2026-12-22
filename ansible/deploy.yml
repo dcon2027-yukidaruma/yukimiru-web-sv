@@ -163,6 +163,9 @@
       changed_when: false
       when: mariadb_upgrade_backup.changed
 
+    - name: Install the Datadog HTTP checks
+      ansible.builtin.import_tasks: install-datadog-check.yml
+
     - name: Install versioned migrations
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../migrations/"

@@ -1,0 +1,60 @@
+---
+- name: Update API monitoring on an existing deployment
+  hosts: all
+  become: true
+  vars:
+    deploy_directory: /opt/yukimiru
+    compose_command:
+      - docker
+      - compose
+      - --env-file
+      - "{{ deploy_directory }}/.env"
+      - -f
+      - compose.yaml
+      - --profile
+      - observability
+    http_check_mount: "      - ./datadog/http_check.d:/etc/datadog-agent/conf.d/http_check.d:ro"
+  tasks:
+    - name: Require the existing Datadog Agent configuration anchor
+      ansible.builtin.command:
+        argv: [grep, -Fxc, "      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro", "{{ deploy_directory }}/compose.yaml"]
+      register: datadog_mount_anchor
+      changed_when: false
+      failed_when: datadog_mount_anchor.rc != 0 or datadog_mount_anchor.stdout != '1'
+
+    - name: Install the HTTP checks
+      ansible.builtin.import_tasks: install-datadog-check.yml
+
+    - name: Add the check mount to the deployed Compose file
+      ansible.builtin.lineinfile:
+        path: "{{ deploy_directory }}/compose.yaml"
+        regexp: '^      - \./datadog/http_check\.d:/etc/datadog-agent/conf\.d/http_check\.d:ro$'
+        insertafter: '^      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro$'
+        line: "{{ http_check_mount }}"
+        backup: true
+      register: datadog_compose_mount
+
+    - name: Validate the existing Compose configuration
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['config', '--quiet'] }}"
+        chdir: "{{ deploy_directory }}"
+      changed_when: false
+      no_log: true
+
+    - name: Reload only the Datadog Agent with the new configuration
+      ansible.builtin.command:
+        argv: "{{ ['flock', '-w', '120', '/run/lock/yukimiru-release.lock'] + compose_command + ['up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', '--wait', 'datadog'] }}"
+        chdir: "{{ deploy_directory }}"
+      when: datadog_http_check.changed or datadog_compose_mount.changed
+      changed_when: true
+
+    - name: Verify the HTTP checks are configured and report metrics
+      ansible.builtin.command:
+        argv: "{{ compose_command + ['exec', '-T', 'datadog', 'agent', 'check', 'http_check'] }}"
+        chdir: "{{ deploy_directory }}"
+      register: datadog_http_result
+      changed_when: false
+      failed_when: >-
+        datadog_http_result.rc != 0 or
+        'network.http.response_time' not in datadog_http_result.stdout or
+        'http.ssl.days_left' not in datadog_http_result.stdout

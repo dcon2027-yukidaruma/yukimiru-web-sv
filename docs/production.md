@@ -197,6 +197,8 @@ Ansible変数`sentry_dsn`にバックエンドのSentry DSN、`dd_api_key`にDat
 
 Datadog AgentをAPIと同じネットワークで起動し、アプリケーションのDogStatsDメトリクスとVMのシステム情報を収集します。SentryのエラーはDSNの設定先へ転送します。
 
+公開APIの応答時間とTLS証明書の有効期限は[HTTP Check](monitoring.md#apiの応答時間とtls証明書の監視)で監視します。
+
 ## R2移行後にMariaDBやRedisを待たずに起動する
 
 R2への移行が完了したVMで、MariaDBやRedisの障害によりAPIを新規起動できないときに使います。配備済みの`.env`とローカルに残っているイメージを使います。リリースの更新、MariaDBからの移行、Atlasの計画・適用には通常の手順を使ってください。移行が中断した場合は、先に移行を再実行して完了を確認します。
