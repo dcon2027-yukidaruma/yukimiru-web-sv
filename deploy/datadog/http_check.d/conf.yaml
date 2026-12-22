@@ -1,0 +1,44 @@
+init_config: {}
+
+instances:
+  - name: yukimiru-api-healthz
+    url: https://api.yukimiru.iy0306.com/healthz
+    method: GET
+    http_response_status_code: "200"
+    content_match: '"status"\s*:\s*"ok"'
+    collect_response_time: true
+    tls_verify: true
+    check_certificate_expiration: true
+    days_warning: 21
+    days_critical: 7
+    allow_redirects: false
+    include_content: false
+    timeout: 10
+    min_collection_interval: 60
+    tags: ["env:production", "service:yukimiru-api", "probe:healthz"]
+
+  - name: yukimiru-api-dashboard
+    url: "https://api.yukimiru.iy0306.com/api/v1/dashboard?device_id=roof-01&source=measured&history=0"
+    method: GET
+    http_response_status_code: "200"
+    collect_response_time: true
+    tls_verify: true
+    check_certificate_expiration: false
+    allow_redirects: false
+    include_content: false
+    timeout: 10
+    min_collection_interval: 60
+    tags: ["env:production", "service:yukimiru-api", "probe:dashboard"]
+
+  - name: yukimiru-api-history
+    url: "https://api.yukimiru.iy0306.com/api/v1/history?device_id=roof-01&source=measured&limit=100"
+    method: GET
+    http_response_status_code: "200"
+    collect_response_time: true
+    tls_verify: true
+    check_certificate_expiration: false
+    allow_redirects: false
+    include_content: false
+    timeout: 10
+    min_collection_interval: 60
+    tags: ["env:production", "service:yukimiru-api", "probe:history"]
