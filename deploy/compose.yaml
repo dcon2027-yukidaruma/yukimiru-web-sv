@@ -50,6 +50,7 @@ services:
     restart: unless-stopped
     environment:
       LISTEN_ADDR: ":8080"
+      YUKIMIRU_SERVICE_MODE: "${API_SERVICE_MODE:-combined}"
       DATABASE_DSN: "yukimiru:${DB_PASSWORD:?DB_PASSWORD required}@tcp(mariadb:3306)/yukimiru?parseTime=true&loc=UTC"
       REDIS_URL: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required}@redis:6379/0"
       CORS_ORIGINS: https://yukimiru.iy0306.com
@@ -87,6 +88,40 @@ services:
   api-green:
     <<: *api
     profiles: [green]
+  realtime:
+    image: "${REALTIME_IMAGE:-${API_IMAGE:?API_IMAGE required}}"
+    profiles: [realtime]
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: ":8080"
+      YUKIMIRU_SERVICE_MODE: realtime
+      REDIS_URL: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required}@redis:6379/0"
+      CORS_ORIGINS: https://yukimiru.iy0306.com
+      REALTIME_APP_ID: "${REALTIME_APP_ID:-}"
+      REALTIME_APP_SECRET: "${REALTIME_APP_SECRET:-}"
+      REALTIME_SIGNALING_STORE: "${REALTIME_SIGNALING_STORE:-memory}"
+      SENTRY_DSN: "${SENTRY_DSN:-}"
+      DD_ENV: production
+      DD_SERVICE: yukimiru-realtime
+      DD_VERSION: "${REALTIME_VERSION:-unknown}"
+      DD_AGENT_HOST: "${DD_AGENT_HOST:-}"
+      DD_DOGSTATSD_PORT: "8125"
+    labels:
+      com.datadoghq.tags.env: production
+      com.datadoghq.tags.service: yukimiru-realtime
+      com.datadoghq.tags.version: "${REALTIME_VERSION:-unknown}"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [edge, data]
   traefik:
     image: traefik:v3.6
     restart: unless-stopped

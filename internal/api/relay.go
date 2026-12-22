@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -24,6 +26,7 @@ type observation struct {
 type readingRelay struct {
 	origin, channel string
 	outbound        chan Sample
+	subscribed      atomic.Bool
 
 	mu     sync.Mutex
 	recent [1024]observation
@@ -61,7 +64,9 @@ func (server Server) deliverReading(sample Sample) {
 	if server.relay != nil && !server.relay.remember(sample) {
 		return
 	}
-	server.eventsHub.notify(selection{device: sample.DeviceID, source: sample.Source})
+	if server.eventsHub != nil {
+		server.eventsHub.notify(selection{device: sample.DeviceID, source: sample.Source})
+	}
 	if server.Realtime != nil {
 		now := server.Now()
 		update := buildDashboard(sample.DeviceID, sample.Source, []Sample{sample}, now)
@@ -97,7 +102,20 @@ func (relay *readingRelay) publish(ctx context.Context, client *redis.Client) {
 func (server Server) receiveReadings(ctx context.Context, client *redis.Client) {
 	sub := client.Subscribe(ctx, server.relay.channel)
 	defer sub.Close()
-	// Channel monitors the connection and automatically resubscribes.
+	// Wait for the initial subscription before the gateway reports readiness.
+	// The channel subsequently monitors the connection and resubscribes.
+	for {
+		if _, err := sub.Receive(ctx); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+	server.relay.subscribed.Store(true)
+	defer server.relay.subscribed.Store(false)
 	messages := sub.Channel(redis.WithChannelSize(16))
 	for {
 		select {

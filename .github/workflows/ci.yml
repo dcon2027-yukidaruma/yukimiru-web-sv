@@ -117,7 +117,7 @@ jobs:
           INGEST_TOKEN: example-ingest-token-for-ci-only
         run: |
           docker compose config --quiet
-          docker compose -f deploy/compose.yaml --profile tunnel --profile observability --profile green config --quiet
+          docker compose -f deploy/compose.yaml --profile tunnel --profile observability --profile green --profile realtime config --quiet
           docker compose -f deploy/compose.yaml -f deploy/compose.direct.yaml config --quiet
       - name: Validate migration checksums
         run: docker run --rm -v "$PWD/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate validate --dir file:///migrations

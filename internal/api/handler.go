@@ -23,16 +23,28 @@ type Reporter interface {
 	Request(string, int, time.Duration)
 }
 
+type ServiceMode string
+
+const (
+	ServiceCombined ServiceMode = "combined"
+	ServiceAPI      ServiceMode = "api"
+	ServiceRealtime ServiceMode = "realtime"
+)
+
+const RealtimeServiceHeader = "X-Yukimiru-Realtime-Service"
+
 type Server struct {
-	Store       Store
-	Cache       CandidateCache
-	Weather     *WeatherService
-	Origins     []string
-	IngestToken string
-	Now         func() time.Time
-	Reporter    Reporter
-	StreamDone  <-chan struct{}
-	Realtime    interface {
+	Mode          ServiceMode
+	Store         Store
+	Cache         CandidateCache
+	Weather       *WeatherService
+	Origins       []string
+	IngestToken   string
+	Now           func() time.Time
+	Reporter      Reporter
+	StreamDone    <-chan struct{}
+	RealtimeReady func() bool
+	Realtime      interface {
 		http.Handler
 		Publish(Dashboard)
 	}
@@ -48,22 +60,41 @@ func (server Server) Handler() http.Handler {
 // HandlerWithRedis starts one optional Pub/Sub relay for all local SSE and
 // Realtime consumers. The caller owns the Redis client and the server context.
 func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client) http.Handler {
-	server.eventsHub = newEventHub()
+	if server.Mode != ServiceAPI {
+		server.eventsHub = newEventHub()
+	}
 	server.historyCache = client
 	if client != nil {
 		server.relay = newReadingRelay(client)
-		go server.relay.publish(ctx, client)
-		go server.receiveReadings(ctx, client)
+		if server.Mode != ServiceRealtime {
+			go server.relay.publish(ctx, client)
+		}
+		if server.Mode != ServiceAPI {
+			go server.receiveReadings(ctx, client)
+		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", server.health)
-	mux.HandleFunc("POST /api/v1/readings", server.ingest)
-	mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
-	mux.HandleFunc("GET /api/v1/history", server.history)
-	mux.HandleFunc("GET /api/v1/events", server.events)
-	mux.HandleFunc("GET /api/v1/weather", server.weather)
-	if server.Realtime != nil {
-		mux.Handle("POST /api/v1/realtime/", server.Realtime)
+	if server.Mode == ServiceRealtime {
+		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+			if client == nil || !server.relay.subscribed.Load() || client.Ping(r.Context()).Err() != nil ||
+				(server.RealtimeReady != nil && !server.RealtimeReady()) {
+				fail(w, http.StatusServiceUnavailable, "realtime service is not ready")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		})
+	} else {
+		mux.HandleFunc("GET /healthz", server.health)
+		mux.HandleFunc("POST /api/v1/readings", server.ingest)
+		mux.HandleFunc("GET /api/v1/dashboard", server.dashboard)
+		mux.HandleFunc("GET /api/v1/history", server.history)
+		mux.HandleFunc("GET /api/v1/weather", server.weather)
+	}
+	if server.Mode != ServiceAPI {
+		mux.HandleFunc("GET /api/v1/events", server.events)
+		if server.Realtime != nil {
+			mux.Handle("POST /api/v1/realtime/", server.Realtime)
+		}
 	}
 	return server.middleware(mux)
 }
@@ -87,6 +118,9 @@ func (server Server) middleware(next http.Handler) http.Handler {
 				server.Reporter.Request(r.Pattern, recorder.status, time.Since(start))
 			}
 		}()
+		if server.Mode == ServiceRealtime {
+			w.Header().Set(RealtimeServiceHeader, "realtime")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		origin := r.Header.Get("Origin")
 		w.Header().Add("Vary", "Origin")

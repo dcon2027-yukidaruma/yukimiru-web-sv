@@ -71,6 +71,7 @@ set -eu
 cd "$STATE_DIR"
 case "$1" in
     configure) echo updated ;;
+    enable-realtime) echo "Realtime routes enabled." ;;
     matches) [[ -s running && $(cat running) == "$2" && ${HEALTH:-healthy} == healthy ]] ;;
     deploy)
         if [[ -n ${ANSIBLE_PHASE:-} ]]; then

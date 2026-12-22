@@ -11,6 +11,22 @@
     compose_files: "{{ ['-f', 'compose.yaml'] + (['-f', 'compose.direct.yaml'] if public_mode == 'direct' else []) }}"
     compose_command: "{{ ['docker', 'compose', '--env-file', candidate_env.path] + compose_files }}"
   block:
+    - name: Check for the existing environment
+      ansible.builtin.stat:
+        path: "{{ deploy_directory }}/.env"
+      register: existing_environment
+
+    - name: Read the previously pinned realtime image
+      ansible.builtin.command:
+        argv: [sed, -n, 's/^REALTIME_IMAGE=//p', "{{ deploy_directory }}/.env"]
+      register: realtime_pin
+      changed_when: false
+      when: existing_environment.stat.exists
+
+    - name: Select the independently deployed realtime image
+      ansible.builtin.set_fact:
+        pinned_realtime_image: "{{ realtime_image | default(realtime_pin.stdout | default('') | trim or api_image) }}"
+
     - name: Stage environment for this operation
       ansible.builtin.template:
         src: env.j2
@@ -133,6 +149,19 @@
             chdir: "{{ deploy_directory }}"
           when: traefik_config.changed
           changed_when: true
+
+        - name: Start the independently pinned realtime service
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['up', '-d', '--wait', '--wait-timeout', '120', '--no-deps'] + ([] if realtime_image is defined else ['--no-recreate']) + ['realtime'] }}"
+            chdir: "{{ deploy_directory }}"
+          changed_when: true
+
+        - name: Enable realtime routing under the release lock
+          ansible.builtin.command:
+            argv: [flock, -w, "120", /run/lock/yukimiru-release.lock, /usr/local/sbin/yukimiru-api-slot, enable-realtime, "{{ candidate_env.path }}"]
+            chdir: "{{ deploy_directory }}"
+          register: realtime_routes
+          changed_when: "'already enabled' not in realtime_routes.stdout"
 
         - name: Verify and switch the API slot under the release lock
           ansible.builtin.command:

@@ -23,11 +23,11 @@ func TestR2RecoveryCompose(t *testing.T) {
 		if recovery {
 			args = append(args, "-f", "-")
 		} else {
-			args = append(args, "--profile", "migration", "--profile", "green")
+			args = append(args, "--profile", "migration", "--profile", "green", "--profile", "realtime")
 		}
 		cmd := exec.CommandContext(t.Context(), "docker", append(args, "config", "--format", "json")...)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"),
-			"API_IMAGE=test", "INGEST_TOKEN=test", "DB_PASSWORD=test", "DB_ROOT_PASSWORD=test", "REDIS_PASSWORD=test"}
+			"API_IMAGE=test", "API_SERVICE_MODE=api", "REALTIME_IMAGE=separate-image", "INGEST_TOKEN=test", "DB_PASSWORD=test", "DB_ROOT_PASSWORD=test", "REDIS_PASSWORD=test"}
 		if recovery {
 			cmd.Stdin = bytes.NewReader(overlay)
 			cmd.Env = append(cmd.Env, "COMPOSE_PROFILES=tunnel,observability,green", "REALTIME_SIGNALING_STORE=redis")
@@ -73,10 +73,10 @@ func TestR2RecoveryCompose(t *testing.T) {
 					t.Fatalf("%s must start independently during R2 recovery", slot)
 				}
 				env := api.Environment
-				if env["READINGS_BACKEND"] != "r2" || env["DATABASE_DSN"] != "" || env["REDIS_URL"] != "" || env["REALTIME_SIGNALING_STORE"] != "memory" {
+				if env["READINGS_BACKEND"] != "r2" || env["DATABASE_DSN"] != "" || env["REDIS_URL"] != "" || env["REALTIME_SIGNALING_STORE"] != "memory" || env["YUKIMIRU_SERVICE_MODE"] != "combined" {
 					t.Fatalf("%s must use only R2 in recovery", slot)
 				}
-			} else if api.DependsOn["mariadb"].Condition != "service_healthy" || api.Environment["DATABASE_DSN"] == "" {
+			} else if api.DependsOn["mariadb"].Condition != "service_healthy" || api.Environment["DATABASE_DSN"] == "" || api.Environment["YUKIMIRU_SERVICE_MODE"] != "api" {
 				t.Fatalf("%s must retain its database connection and health check", slot)
 			}
 		}
@@ -84,7 +84,7 @@ func TestR2RecoveryCompose(t *testing.T) {
 			if services["cloudflared"].Image == "" || services["datadog"].Image == "" {
 				t.Fatal("the API must start independently and retain the tunnel and observability profiles")
 			}
-			for _, name := range []string{"mariadb", "redis", "atlas"} {
+			for _, name := range []string{"mariadb", "redis", "atlas", "realtime"} {
 				if _, enabled := services[name]; enabled {
 					t.Fatalf("%s is enabled during R2 recovery", name)
 				}
@@ -96,8 +96,16 @@ func TestR2RecoveryCompose(t *testing.T) {
 			if store, err := configuredR2(); err != nil || store == nil {
 				t.Fatalf("expected the API to select R2: %v", err)
 			}
-		} else if services["atlas"].DependsOn["mariadb"].Condition != "service_healthy" {
-			t.Fatal("Atlas must retain the MariaDB health check")
+		} else {
+			if services["atlas"].DependsOn["mariadb"].Condition != "service_healthy" {
+				t.Fatal("Atlas must retain the MariaDB health check")
+			}
+			gateway := services["realtime"]
+			if gateway.Image != "separate-image" || gateway.Environment["YUKIMIRU_SERVICE_MODE"] != "realtime" ||
+				gateway.Environment["REDIS_URL"] == "" || gateway.Environment["DATABASE_DSN"] != "" ||
+				gateway.DependsOn["redis"].Condition != "service_healthy" {
+				t.Fatal("realtime must use an independent image and only the Redis dependency")
+			}
 		}
 	}
 

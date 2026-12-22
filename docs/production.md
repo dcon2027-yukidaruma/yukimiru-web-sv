@@ -8,21 +8,23 @@ flowchart LR
     Browser["Webブラウザー"] -->|"静的サイトHTTPS"| Worker["Cloudflare Worker"]
     Browser -->|"API HTTPS"| Traefik
     Worker --> R2["R2 / 静的ファイル"]
-    Traefik --> API["Go API"]
+    Traefik --> API["Go API 青・緑"]
+    Traefik -->|"SSE / WebRTC signaling"| Gateway["独立リアルタイム配信"]
     API -->|"計測履歴の保存・取得"| DB[("MariaDB")]
-    API -->|"WebRTC DataChannel"| SFU["Cloudflare Realtime SFU"]
+    Gateway -->|"WebRTC DataChannel"| SFU["Cloudflare Realtime SFU"]
     SFU -->|"WebRTC DataChannel"| Browser
     ReadingsR2["R2 / 既存計測データ"] -->|"復元・照合"| DB
     API -->|"履歴・最新値のキャッシュと通知"| Cache[("Redis")]
+    Cache -->|"Pub/Sub"| Gateway
     API --> Datadog["Datadog Agent"]
     API --> Sentry["Sentry"]
 ```
 
-本番APIの公開先は`https://api.yukimiru.iy0306.com`です。リクエストをTraefikで受け付け、Go APIに転送します。MariaDB、Redis、Datadog Agentのポートはホストに公開しません。Raspberry Piからの書き込みにはデータの不正混入を防ぐため、別途共有トークンを設定します。
+本番APIの公開先は`https://api.yukimiru.iy0306.com`です。リクエストをTraefikで受け付け、計測・照会はGo API、SSEとWebRTCシグナリングは独立した配信サービスへ転送します。MariaDB、Redis、Datadog Agentのポートはホストに公開しません。Raspberry Piからの書き込みにはデータの不正混入を防ぐため、別途共有トークンを設定します。
 
 ## 計測履歴のR2移行とリアルタイム配信
 
-Cloudflareで計測専用の非公開R2バケット`yukimiru-readings`と、Realtime SFUアプリ`yukimiru`を作成します。R2のS3 APIトークンには対象バケットのObject Read & Write権限を付与します。SFU App SecretはAPIサーバーで管理します。
+Cloudflareで計測専用の非公開R2バケット`yukimiru-readings`と、Realtime SFUアプリ`yukimiru`を作成します。R2のS3 APIトークンには対象バケットのObject Read & Write権限を付与します。SFU App Secretはリアルタイム配信サービスの設定として管理します。
 
 Ansibleの暗号化されたシークレットファイルに以下の設定を追加します。
 
@@ -154,13 +156,23 @@ GHCRのイメージが非公開の場合は、ホストのroot Docker設定に�
 ```bash
 sudo systemctl status yukimiru-release.timer
 sudo journalctl -u yukimiru-release.service -n 100
-sudo docker compose -f /opt/yukimiru/compose.yaml --profile green ps
+sudo docker compose -f /opt/yukimiru/compose.yaml --profile green --profile realtime ps
 sudo sh -c 'cd /opt/yukimiru && /usr/local/sbin/yukimiru-api-slot active'
 ```
 
-通常のAPIイメージ更新でTraefikやDBを再起動する必要はありません。前後のAPIが一時的に並行稼働するため、マイグレーションは旧バージョンと互換性がある変更から段階的に適用してください。長時間のSSEなどは旧プロセスの終了時に再接続が発生します。ストレージ方式の変更、Traefik自体の更新、インフラの障害は無停止更新の対象外です。
+通常のAPIイメージ更新でTraefikやDBを再起動する必要はありません。前後のAPIが一時的に並行稼働するため、マイグレーションは旧バージョンと互換性がある変更から段階的に適用してください。SSEとWebRTCの接続は独立した配信サービスに維持され、通常のAPI更新では再接続が不要です。ストレージ方式の変更、Traefik自体の更新、インフラの障害は無停止更新の対象外です。
 
 既存VMに本方式を初めて導入するときは、リリースタイマーを止め、実行中リリースが終了したことを確認した上で、新しい`deploy/compose.yaml`、`yukimiru-api-slot`、`yukimiru-release`、`yukimiru-poll-release`をAnsibleと同じ配置先に設置します。現在の`api`とTraefikはそのまま稼働させ、タイマーを再開すると次の更新から切り替えが有効になります。
+
+### リアルタイム配信の独立したライフサイクル
+
+同一のイメージを用途別のサービスとして実行します。通常のAPIは`YUKIMIRU_SERVICE_MODE=api`で計測を保存し、Redisの`yukimiru:readings:v1:<DB番号>`チャンネルへ通知します。`realtime`は`YUKIMIRU_SERVICE_MODE=realtime`で動作し、Redisの通知を受けてSSEとCloudflare Realtime SFUへ配信します。APIと配信サービスを別々に起動しても、ブラウザーのURLは変わりません。Traefikが`/api/v1/events`と`/api/v1/realtime/`を配信サービスへ転送します。
+
+配信サービスはDB接続を必要とせず、Redisへの接続とPub/Sub購読、SFUを使う場合はPublisherの接続が成立するまで正常と判定されません。`REALTIME_IMAGE`に不変のイメージ参照を保持し、定期リリースは`API_IMAGE`だけを変更します。通常のAnsible配備でも既存の配信コンテナーは再作成されません。
+
+既存稼働VMを分離する場合はタイマーを停止し、リリースロックを取得して実行中のリリースがないことを確認します。新しいComposeとスロット管理コマンドを導入します。旧APIを稼働させたまま、分離対応済みの検証済みイメージを`.env`の`REALTIME_IMAGE`に固定し、`API_SERVICE_MODE=api`を設定します。`docker compose --profile realtime up -d --wait --no-deps realtime`で配信サービスを起動し、`yukimiru-api-slot enable-realtime .env`で事前疎通を確認してルートを追加します。タイマーを再開すると次回更新からAPIだけを切り替えます。初回分離では旧APIに残っていた既存接続が終了すると再接続が発生します。
+
+配信サービス自体を意図的に更新する場合は、Ansible実行時に`-e realtime_image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv@sha256:IMAGE_DIGEST`を別途指定します。配信サービス自身の再作成中はSSEやWebRTCが再接続する可能性があります。Redis通知には互換性を維持し、通知形式の変更は配信側で新旧形式を受け取れるようにしてからAPIを更新してください。
 
 ### GitHubからの即時デプロイ、Atlasの計画・適用
 
@@ -200,7 +212,7 @@ ssh -T "$DEPLOY_HOST" "sudo -n flock -n /run/lock/yukimiru-release.lock \
   -f /opt/yukimiru/compose.yaml -f - up -d --wait --pull never $slot traefik" < deploy/compose.r2.yaml
 ```
 
-追加のCompose設定は標準入力から渡します。R2の設定が欠けていると起動前に停止します。MariaDB、Redis、Atlasを起動せず、APIはキャッシュを使わずに候補を計算します。Redis経由のインスタンス間通知も停止します。起動対象には稼働側APIスロットとTraefikを指定し、必要な場合は`cloudflared`や`datadog`も追加します。既存のDBとキャッシュを残すため、`down`や`--remove-orphans`は使いません。
+追加のCompose設定は標準入力から渡します。R2の設定が欠けていると起動前に停止します。MariaDB、Redis、Atlasを起動せず、APIはキャッシュを使わずに候補を計算します。Redis経由のインスタンス間通知も停止します。復旧用のAPIはcombinedモードでSSEとWebRTCも提供します。起動後、VM上で`sudo sh -c 'cd /opt/yukimiru && flock -n /run/lock/yukimiru-release.lock /usr/local/sbin/yukimiru-api-slot disable-realtime'`を実行して、配信パスを稼働側APIへ戻します。起動対象には稼働側APIスロットとTraefikを指定し、必要な場合は`cloudflared`や`datadog`も追加します。既存のDBとキャッシュを残すため、`down`や`--remove-orphans`は使いません。
 
 VM上で次のコマンドを実行します。`/healthz`が200を返し、機器の次の送信後に`latest.observed_at`が更新されることを確認します。機器IDは実際の値に置き換えてください。
 
