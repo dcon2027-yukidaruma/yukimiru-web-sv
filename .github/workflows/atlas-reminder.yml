@@ -1,0 +1,57 @@
+name: Atlas migration reminder
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions: {}
+
+concurrency:
+  group: atlas-reminder-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      # This workflow only reads PR metadata and posts a fixed message.
+      # Do not check out or execute code from the PR with the write token.
+      - name: Remind contributors to use Atlas for schema changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          changed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '
+            .[] | select((.filename | startswith("migrations/")) or
+                        ((.previous_filename // "") | startswith("migrations/"))) | .filename
+          ')
+          if [[ -z "$changed" ]]; then
+            exit 0
+          fi
+
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and
+                         (.body | contains("<!-- atlas-pr-reminder -->"))) | .id
+          ')
+          if [[ -n "$existing" ]]; then
+            exit 0
+          fi
+
+          cat > "$RUNNER_TEMP/atlas-reminder.md" <<'MARKDOWN'
+          <!-- atlas-pr-reminder -->
+          ### Atlasによるマイグレーションの確認
+
+          このPRには `migrations/` の変更が含まれています。
+
+          1. PRに `atlas plan` とコメントし、投稿されるSQLの計画を確認してください。マイグレーションの変更後は再度確認してください。
+          2. マージ前に一時DBへAtlasでマイグレーションを適用し、成功を確認してください。
+          3. マージ後にGitHub Actionsの「Atlas apply (pull deployment)」などの適用処理と、本番VMでの適用完了を確認してください。
+
+          詳細は [DB運用手順](https://github.com/dcon2027-yukidaruma/yukimiru-web-sv/blob/main/docs/database.md) を参照してください。
+          MARKDOWN
+
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/atlas-reminder.md"
