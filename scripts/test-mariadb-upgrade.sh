@@ -44,10 +44,11 @@ atlas migrate apply --dir file:///migrations --url "$url"
 "${compose[@]}" exec -T mariadb mariadb -uroot -plocal-root-password -e '
   CREATE TABLE yukimiru.upgrade_probe (id INT PRIMARY KEY, val VARCHAR(30));
   INSERT INTO yukimiru.upgrade_probe VALUES (1,"existing-data");'
-if "$root/deploy/yukimiru-prepare-mariadb-upgrade" mariadb:13.1 plan; then
+if plan_output=$("$root/deploy/yukimiru-prepare-mariadb-upgrade" mariadb:13.1 plan 2>&1); then
     echo "A plan must not replace the running database engine." >&2
     exit 1
 fi
+printf '%s\n' "$plan_output" | grep -F 'MariaDB image changes require a deployment maintenance window.'
 "${compose[@]}" exec -T mariadb healthcheck.sh --connect --innodb_initialized
 "$root/deploy/yukimiru-prepare-mariadb-upgrade" mariadb:13.1 deploy
 shopt -s nullglob
