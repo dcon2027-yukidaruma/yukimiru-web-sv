@@ -80,6 +80,7 @@ type WeatherService struct {
 	mu          sync.Mutex
 	lastGood    WeatherForecast
 	nextAttempt time.Time
+	refreshing  chan struct{}
 }
 
 func NewWeatherService() *WeatherService {
@@ -107,25 +108,10 @@ func upcomingWeather(forecast WeatherForecast, now time.Time) WeatherForecast {
 	return forecast
 }
 
-func (service *WeatherService) get(ctx context.Context, now time.Time) WeatherForecast {
-	service.mu.Lock()
-	defer service.mu.Unlock()
+func cachedWeather(last WeatherForecast, now time.Time) WeatherForecast {
 	today := now.In(jst).Format(weatherDate)
-	last := service.lastGood
 	if last.FetchedAt != nil && now.Sub(*last.FetchedAt) < weatherFreshFor && last.Days[0].Date == today {
 		return upcomingWeather(last, now)
-	}
-	if !now.Before(service.nextAttempt) {
-		service.nextAttempt = now.Add(weatherRetryAfter)
-		result, err := service.fetch(ctx, now)
-		if err == nil {
-			at := now.UTC()
-			result.Status = "fresh"
-			result.FetchedAt = &at
-			service.lastGood = result
-			return upcomingWeather(result, now)
-		}
-		slog.Warn("weather forecast refresh failed", "error", err)
 	}
 	if last.FetchedAt != nil && now.Sub(*last.FetchedAt) <= weatherStaleFor {
 		last.Status = "stale"
@@ -137,6 +123,55 @@ func (service *WeatherService) get(ctx context.Context, now time.Time) WeatherFo
 		}
 	}
 	return emptyForecast()
+}
+
+func (service *WeatherService) get(ctx context.Context, now time.Time) WeatherForecast {
+	service.mu.Lock()
+	cached := cachedWeather(service.lastGood, now)
+	if cached.Status == "fresh" {
+		service.mu.Unlock()
+		return cached
+	}
+	if refreshing := service.refreshing; refreshing != nil {
+		service.mu.Unlock()
+		// During an upstream refresh serve the usable previous forecast without
+		// queuing visitors behind a potentially slow external request.
+		if cached.Status == "stale" {
+			return cached
+		}
+		select {
+		case <-refreshing:
+			service.mu.Lock()
+			defer service.mu.Unlock()
+			return cachedWeather(service.lastGood, now)
+		case <-ctx.Done():
+			return cached
+		}
+	}
+	if now.Before(service.nextAttempt) {
+		service.mu.Unlock()
+		return cached
+	}
+	service.nextAttempt = now.Add(weatherRetryAfter)
+	service.refreshing = make(chan struct{})
+	service.mu.Unlock()
+
+	result, err := service.fetch(ctx, now)
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	defer func() {
+		close(service.refreshing)
+		service.refreshing = nil
+	}()
+	if err == nil {
+		at := now.UTC()
+		result.Status = "fresh"
+		result.FetchedAt = &at
+		service.lastGood = result
+		return upcomingWeather(result, now)
+	}
+	slog.Warn("weather forecast refresh failed", "error", err)
+	return cached
 }
 
 func (service *WeatherService) fetch(ctx context.Context, now time.Time) (WeatherForecast, error) {

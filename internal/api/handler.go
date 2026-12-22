@@ -49,11 +49,12 @@ type Server struct {
 		http.Handler
 		Publish(Dashboard)
 	}
-	eventsHub      *eventHub
-	relay          *readingRelay
-	historyCache   *redis.Client
-	historyFlights *singleflight.Group
-	historySlots   chan struct{}
+	eventsHub        *eventHub
+	relay            *readingRelay
+	historyCache     *redis.Client
+	historyFlights   *singleflight.Group
+	dashboardFlights *singleflight.Group
+	historySlots     chan struct{}
 }
 
 func (server Server) Handler() http.Handler {
@@ -68,6 +69,7 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 	}
 	server.historyCache = client
 	server.historyFlights = new(singleflight.Group)
+	server.dashboardFlights = new(singleflight.Group)
 	server.historySlots = make(chan struct{}, maxConcurrentHistory)
 	if client != nil {
 		server.relay = newReadingRelay(client)
@@ -263,20 +265,44 @@ func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	latestOnly := r.URL.Query().Get("history") == "0"
-	read := server.Store.History
-	if store, ok := server.Store.(LatestStore); latestOnly && ok {
-		read = store.Latest
+	read := func(ctx context.Context) (Dashboard, error) {
+		reader := server.Store.History
+		if store, ok := server.Store.(LatestStore); latestOnly && ok {
+			reader = store.Latest
+		}
+		samples, err := reader(ctx, current.device, current.source)
+		if err != nil {
+			return Dashboard{}, err
+		}
+		now := server.Now()
+		dashboard := buildDashboard(current.device, current.source, samples, now)
+		if latestOnly {
+			dashboard.History = []Sample{}
+		}
+		dashboard.Candidates = cachedCandidates(ctx, server.Cache, dashboard, now)
+		return dashboard, nil
 	}
-	samples, err := read(r.Context(), current.device, current.source)
+	var dashboard Dashboard
+	var err error
+	if latestOnly {
+		// Edge refreshes and older direct clients may request the same latest
+		// reading together. Share the SQL/Redis work without caching across writes.
+		key := current.device + ":" + current.source
+		var result any
+		result, err, _ = server.dashboardFlights.Do(key, func() (any, error) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			return read(ctx)
+		})
+		if err == nil {
+			dashboard = result.(Dashboard)
+		}
+	} else {
+		dashboard, err = read(r.Context())
+	}
 	if err != nil {
 		server.storageError(w, "history", err)
 		return
 	}
-	now := server.Now()
-	dashboard := buildDashboard(current.device, current.source, samples, now)
-	if latestOnly {
-		dashboard.History = []Sample{}
-	}
-	dashboard.Candidates = cachedCandidates(r.Context(), server.Cache, dashboard, now)
 	writeJSON(w, http.StatusOK, dashboard)
 }
