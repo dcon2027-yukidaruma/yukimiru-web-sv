@@ -83,10 +83,14 @@ func (rtc *Realtime) advance(ctx context.Context, s signalingSession, from, to s
 
 // Release a failed reservation even when the client disconnected while the
 // SFU request was in progress and canceled the original request context.
-func (rtc *Realtime) releaseSignaling(ctx context.Context, session signalingSession, phase string) {
+func (rtc *Realtime) releaseSignaling(ctx context.Context, session signalingSession, phases ...string) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_, _ = rtc.advance(cleanup, session, phase, "")
+	for _, phase := range phases {
+		if _, err := rtc.advance(cleanup, session, phase, ""); err == nil {
+			return
+		}
+	}
 }
 
 // The sorted set bounds outstanding offers across replicas, including SFU

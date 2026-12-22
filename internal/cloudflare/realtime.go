@@ -428,7 +428,7 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		pending.id = id
 		if _, err := rtc.advance(ctx, pending, establishing, offered); err != nil {
-			rtc.releaseSignaling(ctx, pending, establishing)
+			rtc.releaseSignaling(ctx, pending, establishing, offered)
 			unavailable()
 			return
 		}
@@ -436,7 +436,7 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/realtime/cancel":
 		// The opaque token authorizes cancellation of an unfinished handshake.
 		// A completed channel has already removed its reservation.
-		for _, phase := range []string{offered, answered} {
+		for _, phase := range []string{offered, answering, answered} {
 			_, err := rtc.advance(ctx, pending, phase, "")
 			if err == nil {
 				break
@@ -473,6 +473,7 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if _, err := rtc.advance(ctx, pending, answering, answered); err != nil {
+				rtc.releaseSignaling(ctx, pending, answering, answered)
 				unavailable()
 				return
 			}

@@ -269,3 +269,39 @@ func TestSignalingEstablishAdmission(t *testing.T) {
 	workers.Wait()
 	startSignaling(t, rtc)
 }
+
+func TestSignalingCancellationWhileAnswering(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			var store *miniredis.Miniredis
+			if shared {
+				store = miniredis.RunT(t)
+			}
+			rtc := signalingNode(t, store, "cancel")
+			answer, channel := startSignaling(t, rtc)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			original := rtc.client.Transport
+			rtc.client.Transport = fakeSFU(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/renegotiate") {
+					close(started)
+					<-release
+				}
+				return original.RoundTrip(r)
+			})
+			finished := make(chan int, 1)
+			go func() { finished <- signalRequest(rtc, "answer", answer).Code }()
+			<-started
+			expectSignal(t, rtc, "cancel", channel, 200)
+			close(release)
+			if code := <-finished; code != 503 {
+				t.Fatalf("canceled answer returned %d", code)
+			}
+			expectSignal(t, rtc, "channel", channel, 400)
+			expectSignal(t, rtc, "cancel", channel, 200)
+			if len(rtc.pending) != 0 || (store != nil && len(store.Keys()) != 0) {
+				t.Fatal("canceled session retained a reservation")
+			}
+		})
+	}
+}
