@@ -131,6 +131,7 @@ jobs:
       - name: Check Ansible syntax
         run: |
           ansible-playbook -i ansible/inventory.example.yml ansible/deploy.yml --syntax-check
+          ansible-playbook -i ansible/inventory.example.yml ansible/direct-ingress.yml --syntax-check
           ansible-playbook -i ansible/inventory.example.yml ansible/r2-backup.yml --syntax-check
           ansible-playbook -i yukimiru-production,yukimiru-backup, ansible/r2-encrypted.yml --syntax-check
       - name: Exercise isolated R2 snapshot and recovery
