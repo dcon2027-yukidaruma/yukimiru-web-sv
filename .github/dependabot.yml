@@ -13,6 +13,12 @@ updates:
       interval: cron
       cronjob: "0 6 * * *"
       timezone: Asia/Tokyo
+  - package-ecosystem: docker
+    directory: "/deploy/atlas"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
   - package-ecosystem: docker-compose
     directory: "/"
     schedule:

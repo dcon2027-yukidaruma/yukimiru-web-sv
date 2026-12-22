@@ -65,7 +65,7 @@
 
     - name: Start MariaDB and wait for health check
       ansible.builtin.command:
-        argv: "{{ compose_command + ['up', '-d', '--wait', 'mariadb'] }}"
+        argv: "{{ compose_command + ['up', '-d', '--wait', '--wait-timeout', '300', 'mariadb'] }}"
         chdir: "{{ deploy_directory }}"
       changed_when: false
 

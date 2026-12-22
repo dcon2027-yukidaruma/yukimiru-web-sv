@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  ATLAS_IMAGE: arigaio/atlas:1.4.4@sha256:8c75685fc2fc7b8ad838fc1022d56353fdc19bd4a8bc4a459447694c1c7f0fe3
+  ATLAS_IMAGE: yukimiru-atlas:ci
 
 jobs:
   authorize:
@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       mariadb:
-        image: mariadb:11.4
+        image: mariadb:13.1
         env:
           MARIADB_DATABASE: yukimiru
           MARIADB_USER: yukimiru
@@ -52,6 +52,8 @@ jobs:
           ref: refs/pull/${{ github.event.issue.number }}/merge
           path: .atlas-pr
           persist-credentials: false
+      - name: Build CPU-compatible Atlas from main
+        run: docker build --tag "$ATLAS_IMAGE" deploy/atlas
       - name: Show migration changes from main to PR
         run: |
           set -euo pipefail
@@ -60,7 +62,7 @@ jobs:
           {
             echo "### Atlas plan"
             echo
-            echo "MariaDB 11.4 disposable database initialized from main, then dry-run against the PR."
+            echo "MariaDB 13.1 disposable database initialized from main, then dry-run against the PR."
             echo '~~~sql'
             docker run --rm --network host -v "$PWD/.atlas-pr/migrations:/migrations:ro" "$ATLAS_IMAGE" migrate apply --dry-run --dir file:///migrations --url "$url"
             echo '~~~'
