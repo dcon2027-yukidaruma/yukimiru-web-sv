@@ -72,7 +72,7 @@ Realtime SFUの設定時は、WebRTC DataChannelで受信した計測結果を�
 
 シグナリングの有効期間は`session`の受付から45秒間です。`answer`と`channel`は順番に1回ずつ実行します。順序違い、期限切れ、重複使用は400を返します。処理中に接続先が停止した場合は、新しい`session`から再接続できます。
 
-単一APIでは既定の`REALTIME_SIGNALING_STORE=memory`を使用します。複数台へ振り分けるときは全APIで`REALTIME_SIGNALING_STORE=redis`（Ansibleの`realtime_signaling_store`）、同じSFUアプリと同じRedisデータベース（`REDIS_URL`）を指定します。Redisには購読側セッションID、購読対象、進行状態を保存し、アプリ当たり同時に256件まで受け付けます。`channel`を処理するAPIの公開側接続に紐づくため、接続先を固定する必要はありません。共有状態を読み書きできない場合は503を返し、ブラウザーはSSEや定期取得を利用しながら再接続します。
+独立したリアルタイム配信サービス1台では既定の`REALTIME_SIGNALING_STORE=memory`を使用します。配信サービス自体を複数台へ振り分けるときは全配信サービスで`REALTIME_SIGNALING_STORE=redis`（Ansibleの`realtime_signaling_store`）、同じSFUアプリと同じRedisデータベース（`REDIS_URL`）を指定します。Redisには購読側セッションID、購読対象、進行状態を保存し、アプリ当たり同時に256件まで受け付けます。`channel`を処理するAPIの公開側接続に紐づくため、接続先を固定する必要はありません。共有状態を読み書きできない場合は503を返し、ブラウザーはSSEや定期取得を利用しながら再接続します。
 
 移行時はAPIを先に更新します。従来の画面が`{"source":"measured"}`だけを送る場合も、`roof-01`の実測を引き続き`readings-measured`で受信できます。デモの`readings-simulation`も同様です。別の機器を表示する画面は接続・再接続のたびに、例えば`{"source":"measured","device_id":"roof-02"}`を`session`に送り、`channel`が返す`channelName`と`channelId`でDataChannelを作成します。機器IDの形式は計測送信時と同じです。
 
@@ -151,7 +151,7 @@ Redisにはデータ種別、日本時間の日付、最新値の鮮度、温湿
 
 ## ヘルスチェック
 
-`GET /healthz`は使用している計測ストレージへ疎通できると200を返します。疎通できない場合は503です。R2の疎通確認は成功結果を5分間キャッシュします。失敗結果はキャッシュしません。
+`GET /healthz`は使用している計測ストレージへ疎通できると200を返します。独立した配信サービスの内部ヘルスチェックはRedis購読と、SFU設定時のPublisher接続を確認します。疎通できない場合は503です。R2の疎通確認は成功結果を5分間キャッシュします。失敗結果はキャッシュしません。
 
 ## テスト
 

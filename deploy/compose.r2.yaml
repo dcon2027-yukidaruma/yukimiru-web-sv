@@ -15,6 +15,7 @@ services:
       DATABASE_DSN: ""
       REDIS_URL: ""
       REALTIME_SIGNALING_STORE: memory
+      YUKIMIRU_SERVICE_MODE: combined
   api-green:
     depends_on: !reset {}
     environment: *r2_environment

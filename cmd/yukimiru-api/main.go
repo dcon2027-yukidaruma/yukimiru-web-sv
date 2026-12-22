@@ -161,7 +161,21 @@ func restore(ctx context.Context) error {
 	return nil
 }
 
+func serviceMode() (api.ServiceMode, error) {
+	mode := api.ServiceMode(env("YUKIMIRU_SERVICE_MODE", string(api.ServiceCombined)))
+	switch mode {
+	case api.ServiceCombined, api.ServiceAPI, api.ServiceRealtime:
+		return mode, nil
+	default:
+		return "", errors.New("YUKIMIRU_SERVICE_MODE must be combined, api or realtime")
+	}
+}
+
 func run() (runError error) {
+	mode, err := serviceMode()
+	if err != nil {
+		return err
+	}
 	if err := sentry.Init(sentry.ClientOptions{
 		Dsn: os.Getenv("SENTRY_DSN"), Environment: env("DD_ENV", "development"),
 		Release: os.Getenv("DD_VERSION"), SendDefaultPII: false,
@@ -186,23 +200,25 @@ func run() (runError error) {
 		reporting.metrics = metrics
 	}
 
-	r2, err := configuredR2()
-	if err != nil {
-		return err
-	}
 	var store interface {
 		api.Store
 		api.LatestStore
 	}
-	if r2 != nil {
-		store = r2
-	} else {
-		db, err := openMaria()
+	if mode != api.ServiceRealtime {
+		r2, err := configuredR2()
 		if err != nil {
 			return err
 		}
-		defer db.Close()
-		store = api.MariaStore{DB: db}
+		if r2 != nil {
+			store = r2
+		} else {
+			db, err := openMaria()
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			store = api.MariaStore{DB: db}
+		}
 	}
 
 	var cache api.CandidateCache
@@ -219,19 +235,18 @@ func run() (runError error) {
 		defer redisClient.Close()
 		cache = api.RedisCache{Client: redisClient}
 	}
-	devices, err := monitoredDevices(os.Getenv("MONITORED_DEVICES"))
-	if err != nil {
-		return err
+	if mode != api.ServiceCombined && redisClient == nil {
+		return errors.New("REDIS_URL is required for separated API and realtime services")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	serverAPI := api.Server{
-		Store: store, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
+		Mode: mode, Store: store, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
 		IngestToken: os.Getenv("INGEST_TOKEN"), Now: time.Now, Reporter: reporting,
 		StreamDone: ctx.Done(), Weather: api.NewWeatherService(),
 	}
 	appID, appSecret := os.Getenv("REALTIME_APP_ID"), os.Getenv("REALTIME_APP_SECRET")
-	if appID != "" || appSecret != "" {
+	if mode != api.ServiceAPI && (appID != "" || appSecret != "") {
 		if appID == "" || appSecret == "" {
 			return errors.New("Realtime App ID and Secret are both required")
 		}
@@ -244,6 +259,7 @@ func run() (runError error) {
 			defer stopMetrics()
 		}
 		serverAPI.Realtime = realtime
+		serverAPI.RealtimeReady = realtime.Ready
 		go realtime.Run(ctx)
 	}
 	server := &http.Server{
@@ -251,8 +267,14 @@ func run() (runError error) {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Second,
 		IdleTimeout: 60 * time.Second,
 	}
-	stopMonitoring := startMeasuredMonitor(ctx, store, devices, reporting.measured)
-	defer stopMonitoring()
+	if mode != api.ServiceRealtime {
+		devices, err := monitoredDevices(os.Getenv("MONITORED_DEVICES"))
+		if err != nil {
+			return err
+		}
+		stopMonitoring := startMeasuredMonitor(ctx, store, devices, reporting.measured)
+		defer stopMonitoring()
+	}
 	done := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "address", server.Addr)

@@ -7,11 +7,13 @@ export COMPOSE_PROJECT_NAME="yukimiru-slot-test-$$"
 export YUKIMIRU_HEALTH_URL=http://127.0.0.1:${SLOT_TEST_PORT:-18080}/healthz
 manager="$root/deploy/yukimiru-api-slot"
 monitor_pid=
+stream_pid=
 cleanup() {
     local result=$?
-    if (( result != 0 )); then docker compose --profile green ps; docker compose --profile green logs --tail 40; fi
+    if (( result != 0 )); then docker compose --profile green --profile realtime ps; docker compose --profile green --profile realtime logs --tail 40; fi
     if [[ -n $monitor_pid ]]; then kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true; fi
-    docker compose --profile green down --volumes --remove-orphans >/dev/null 2>&1 || true
+    if [[ -n $stream_pid ]]; then kill "$stream_pid" 2>/dev/null || true; wait "$stream_pid" 2>/dev/null || true; fi
+    docker compose --profile green --profile realtime down --volumes --remove-orphans >/dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -33,6 +35,13 @@ services:
   api-green:
     <<: *api
     profiles: [green]
+  realtime:
+    <<: *api
+    image: "${REALTIME_IMAGE}"
+    profiles: [realtime]
+    environment:
+      MODE: good
+      REALTIME: "yes"
   traefik:
     image: traefik:v3.6
     command: ["--configFile=/etc/traefik/traefik.yaml"]
@@ -45,20 +54,40 @@ import os
 import socket
 import signal
 import sys
+import time
 
 signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
 
 class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
+    def do_OPTIONS(self):
+        self.send_response(204)
+        if os.environ.get("REALTIME"):
+            self.send_header("X-Yukimiru-Realtime-Service", "realtime")
+        self.end_headers()
     def do_GET(self):
         mode = os.environ["MODE"]
         if mode == "bad" or (mode == "unreachable" and not self.headers["Host"].startswith("127.0.0.1")):
             self.send_error(503)
             return
         self.send_response(200)
+        if os.environ.get("REALTIME"):
+            self.send_header("X-Yukimiru-Realtime-Service", "realtime")
+            if self.path.startswith("/api/v1/events"):
+                self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command == "HEAD":
+            return
+        if os.environ.get("REALTIME") and self.path.startswith("/api/v1/events"):
+            try:
+                for index in range(10000):
+                    self.wfile.write(f"data: {index}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(.05)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        else:
             self.wfile.write(socket.gethostname().encode())
     def log_message(self, *args):
         pass
@@ -86,14 +115,37 @@ http:
         servers:
           - url: http://api:8080
 YAML
-printf 'API_IMAGE=python:3.14-alpine\nMODE=good\n' > .env
-docker compose up -d --wait api traefik
+printf 'API_IMAGE=python:3.14-alpine\nAPI_SERVICE_MODE=api\nREALTIME_IMAGE=python:3.14-alpine\nMODE=good\n' > .env
+docker compose up -d --wait api traefik realtime
 for _ in {1..40}; do
     if curl -fsS -H 'Host: api.yukimiru.iy0306.com' "$YUKIMIRU_HEALTH_URL" > before; then break; fi
     sleep 0.25
 done
 [[ -s before ]]
 old_proxy=$(docker compose ps -q traefik)
+gateway_id=$(docker compose --profile realtime ps -q realtime)
+"$manager" enable-realtime .env
+python3 -u - "${YUKIMIRU_HEALTH_URL%/healthz}/api/v1/events" > stream.log <<'PYTHON' &
+import sys
+import urllib.request
+
+request = urllib.request.Request(sys.argv[1], headers={"Host": "api.yukimiru.iy0306.com"})
+try:
+    with urllib.request.urlopen(request, timeout=3) as response:
+        assert response.headers["X-Yukimiru-Realtime-Service"] == "realtime"
+        for line in response:
+            if line.startswith(b"data: "):
+                print(line.decode().strip(), flush=True)
+    print("FAIL: SSE disconnected")
+except Exception as error:
+    print("FAIL:", error)
+PYTHON
+stream_pid=$!
+for _ in {1..40}; do
+    [[ -s stream.log ]] && break
+    sleep .1
+done
+grep -q '^data: 0$' stream.log
 python3 -u - "$YUKIMIRU_HEALTH_URL" > traffic.log <<'PY' &
 import sys
 import time
@@ -130,6 +182,14 @@ for mode in bad unreachable; do
     grep -Fxq MODE=good .env
 done
 [[ $(docker compose ps -q traefik) == "$old_proxy" ]]
+[[ $(docker compose --profile realtime ps -q realtime) == "$gateway_id" ]]
+kill -0 "$stream_pid"
+kill "$stream_pid"
+wait "$stream_pid" 2>/dev/null || true
+stream_pid=
+if grep '^FAIL' stream.log; then exit 1; fi
+awk '$1 != "data:" || $2 != NR-1 { exit 1 } END { if (NR < 100) exit 1 }' stream.log
+echo "Persistent SSE: $(wc -l < stream.log) sequential events without reconnecting"
 kill "$monitor_pid"
 wait "$monitor_pid" 2>/dev/null || true
 monitor_pid=

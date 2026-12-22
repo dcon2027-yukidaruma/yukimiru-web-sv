@@ -207,3 +207,76 @@ func redisRelayContract(t *testing.T) {
 	}
 	relayContract(t, options, nil)
 }
+
+// The gateway owns the same event subscription while the serving API is
+// replaced. Both API versions publish through the broker.
+func TestUnitSeparatedRealtimeService(t *testing.T) {
+	broker := miniredis.RunT(t)
+	options := &redis.Options{Addr: broker.Addr()}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	store := &memoryStore{samples: make(map[string]Sample)}
+	gatewayClient := redis.NewClient(options)
+	defer gatewayClient.Close()
+	rtc := make(relayRealtime, 4)
+	gatewayAPI := apiServer(nil, nil)
+	gatewayAPI.Mode, gatewayAPI.Realtime = ServiceRealtime, rtc
+	gatewayAPI.StreamDone = ctx.Done()
+	gateway := httptest.NewServer(gatewayAPI.HandlerWithRedis(ctx, gatewayClient))
+	defer gateway.Close()
+	// Readiness must include the Redis subscription, even without a DB.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		response, err := gateway.Client().Get(gateway.URL + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode == 200 {
+			if response.Header.Get(RealtimeServiceHeader) != "realtime" {
+				t.Fatal("missing gateway marker")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("gateway never became ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	response, err := gateway.Client().Get(gateway.URL + "/api/v1/events?device_id=roof-a&source=measured")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	assertEvent(t, pendingEvent(reader))
+	expect(t, gateway.Client().Do, "GET", gateway.URL+"/api/v1/dashboard", "", "", "", 404)
+	expect(t, gateway.Client().Do, "POST", gateway.URL+"/api/v1/readings", "", "", "", 404)
+
+	for _, observed := range []time.Time{testNow, testNow.Add(time.Second)} {
+		// Start and retire an API process without touching the gateway or its
+		// already-open SSE response.
+		apiClient := redis.NewClient(options)
+		apiContext, retire := context.WithCancel(ctx)
+		instance := apiServer(store, nil)
+		instance.Mode = ServiceAPI
+		httpAPI := httptest.NewServer(instance.HandlerWithRedis(apiContext, apiClient))
+		expect(t, httpAPI.Client().Do, "GET", httpAPI.URL+"/api/v1/events", "", "", "", 404)
+		expect(t, httpAPI.Client().Do, "POST", httpAPI.URL+"/api/v1/realtime/session", "", "", "", 404)
+		body := newSample("roof-a", SourceMeasured, observed, map[string]Reading{})
+		expect(t, httpAPI.Client().Do, "POST", httpAPI.URL+"/api/v1/readings", "Bearer secret", "application/json", body, 200)
+		assertEvent(t, pendingEvent(reader))
+		select {
+		case update := <-rtc:
+			if update.Latest == nil || !update.Latest.ObservedAt.Equal(observed) {
+				t.Fatalf("unexpected gateway publication: %+v", update)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("gateway did not receive the API publication")
+		}
+		httpAPI.Close()
+		retire()
+		apiClient.Close()
+	}
+}

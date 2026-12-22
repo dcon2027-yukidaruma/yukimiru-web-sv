@@ -224,6 +224,13 @@ func (rtc *Realtime) sendPublication(channel realtimeChannel, message string) er
 	return nil
 }
 
+// Ready reports whether the SFU publisher has an established transport.
+func (rtc *Realtime) Ready() bool {
+	rtc.mu.Lock()
+	defer rtc.mu.Unlock()
+	return rtc.publisher != "" && rtc.channels != nil
+}
+
 func (rtc *Realtime) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if err := rtc.runPublisher(ctx); err != nil && ctx.Err() == nil {

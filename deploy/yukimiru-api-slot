@@ -16,11 +16,15 @@ import uuid
 ROUTE = Path("traefik/dynamic.yaml")
 ENV = Path(".env")
 HEADER = "X-Yukimiru-Deployment-Slot"
+REALTIME_HEADER = "X-Yukimiru-Realtime-Service"
 SLOTS = ("api", "api-green")
 BACKEND = re.compile(r"(?m)^(\s*- url: http://)(api(?:-green)?)(:8080)$")
 MARKER = re.compile(rf"(?m)^(\s*{HEADER}: )(api(?:-green)?)$")
 DRAIN_SECONDS = 10
 PROBE_BLOCK = re.compile(r"(?ms)^    # BEGIN release probe\n.*?^    # END release probe\n")
+REALTIME_BLOCK = re.compile(r"(?ms)^    # BEGIN realtime route\n.*?^    # END realtime route\n")
+API_ROUTER = re.compile(r"(?m)^    (api(?:-internal)?):\n((?: {6,}[^\n]+\n)+)")
+
 
 
 def active_slot(config):
@@ -59,6 +63,48 @@ def probe_route(config, candidate, host):
     )
     return config.replace("  routers:\n", "  routers:\n" + router).replace(
         "  services:\n", "  services:\n" + backend
+    )
+
+
+def realtime_enabled(config):
+    blocks = REALTIME_BLOCK.findall(config)
+    if len(blocks) not in (0, 2):
+        raise ValueError("Incomplete realtime routing configuration.")
+    return bool(blocks)
+
+
+def realtime_routes(config, enabled=True):
+    realtime_enabled(config)
+    config = REALTIME_BLOCK.sub("", config)
+    if not enabled:
+        return config
+    routers = []
+    for name, body in API_ROUTER.findall(config.split("  services:\n", 1)[0]):
+        if "      service: api\n" not in body:
+            continue
+        body = re.sub(
+            r"(?m)^(      rule: Host\([^\n]+\))$",
+            r"\1 && (Path(`/api/v1/events`) || PathPrefix(`/api/v1/realtime/`))",
+            body,
+        )
+        if "PathPrefix(`/api/v1/realtime/`)" not in body:
+            raise ValueError("Unexpected API router rule.")
+        body = body.replace("      service: api\n", "      service: realtime\n      priority: 100\n")
+        body = body.replace("      middlewares: [release-slot]\n", "")
+        routers.append(f"    realtime-{name}:\n{body}")
+    if not routers:
+        raise ValueError("No API routers available for realtime service.")
+    router_block = "    # BEGIN realtime route\n" + "".join(routers) + "    # END realtime route\n"
+    service_block = (
+        "    # BEGIN realtime route\n"
+        "    realtime:\n"
+        "      loadBalancer:\n"
+        "        servers:\n"
+        "          - url: http://realtime:8080\n"
+        "    # END realtime route\n"
+    )
+    return config.replace("  routers:\n", "  routers:\n" + router_block).replace(
+        "  services:\n", "  services:\n" + service_block
     )
 
 
@@ -114,7 +160,8 @@ def compose(env, *args, capture=False):
 
 
 def container_id(env, slot):
-    return compose(env, "ps", "-q", slot, capture=True).strip()
+    profiles = ["--profile", "realtime"] if slot == "realtime" else []
+    return compose(env, *profiles, "ps", "-q", slot, capture=True).strip()
 
 
 def container_state(env, slot):
@@ -127,12 +174,19 @@ def container_state(env, slot):
     ).strip()
 
 
-def read_image(env):
+def read_setting(env, key, default=None):
     with env.open() as stream:
-        images = [line.rstrip("\n").removeprefix("API_IMAGE=") for line in stream if line.startswith("API_IMAGE=")]
-    if len(images) != 1 or not images[0]:
-        raise ValueError("Expected exactly one API_IMAGE in candidate environment.")
-    return images[0]
+        values = [line.rstrip("\n").removeprefix(key + "=") for line in stream if line.startswith(key + "=")]
+    if len(values) > 1 or (not values and default is None):
+        raise ValueError(f"Expected one {key} in candidate environment.")
+    return values[0] if values else default
+
+
+def read_image(env):
+    image = read_setting(env, "API_IMAGE")
+    if not image:
+        raise ValueError("API_IMAGE must not be empty.")
+    return image
 
 
 def reconcile_environment(current, slot, candidate_env):
@@ -179,6 +233,62 @@ def wait_route(config, timeout=30, host="api.yukimiru.iy0306.com"):
         time.sleep(0.25)
 
 
+def gateway_response(path, method="GET", host="api.yukimiru.iy0306.com", status=200):
+    base = os.environ.get("YUKIMIRU_HEALTH_URL", "http://127.0.0.1:8080/healthz").rsplit("/", 1)[0]
+    request = urllib.request.Request(base + path, method=method, headers={"Host": host})
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return response.status == status and response.headers.get(REALTIME_HEADER) == "realtime"
+    except (OSError, urllib.error.URLError):
+        return False
+
+
+def wait_gateway(probe_host=None, timeout=30):
+    deadline = time.monotonic() + timeout
+    while True:
+        if probe_host:
+            ready = gateway_response("/healthz", host=probe_host)
+        else:
+            ready = gateway_response("/api/v1/events?source=measured", method="HEAD") and gateway_response(
+                "/api/v1/realtime/session", method="OPTIONS", status=204
+            )
+        if ready or time.monotonic() >= deadline:
+            return ready
+        time.sleep(0.25)
+
+
+def check_gateway(env, config):
+    image = read_setting(env, "REALTIME_IMAGE")
+    if not image or not realtime_enabled(config) or container_state(env, "realtime") != f"{image} healthy":
+        raise RuntimeError("Expected a healthy, independently pinned realtime service.")
+    if not wait_gateway():
+        raise RuntimeError("Traefik is not routing realtime endpoints to the gateway.")
+
+
+def enable_realtime(env):
+    original = clean_route(ROUTE.read_text())
+    if realtime_enabled(original):
+        check_gateway(env, original)
+        print("Realtime routing already enabled.", flush=True)
+        return
+    image = read_setting(env, "REALTIME_IMAGE")
+    if not image or container_state(env, "realtime") != f"{image} healthy":
+        raise RuntimeError("Start the pinned realtime service and wait until healthy before enabling its routes.")
+    target = realtime_routes(original)
+    probe_host = f"{uuid.uuid4().hex}.api-slot.invalid"
+    try:
+        write_route(probe_route(original, "realtime", probe_host))
+        if not wait_gateway(probe_host):
+            raise RuntimeError("Realtime service did not pass the Traefik readiness probe.")
+        write_route(target)
+        if not wait_gateway():
+            raise RuntimeError("Traefik did not enable the realtime routes.")
+    except BaseException:
+        write_route(original)
+        raise
+    print("Realtime routes enabled.", flush=True)
+
+
 def stop(env, slot):
     try:
         compose(env, "stop", "--timeout", "15", slot)
@@ -198,6 +308,8 @@ def matches(image):
 def deploy(candidate_env):
     original = clean_route(ROUTE.read_text())
     old = active_slot(original)
+    if read_setting(candidate_env, "API_SERVICE_MODE", "combined") == "api":
+        check_gateway(candidate_env, original)
     old_env = ENV if ENV.exists() else candidate_env
     current = container_state(old_env, old)
     # Never replace a service that may still be receiving traffic. On a fresh
@@ -250,6 +362,9 @@ def main():
     verify.add_argument("image")
     configure = commands.add_parser("configure")
     configure.add_argument("template", type=Path)
+    enable = commands.add_parser("enable-realtime")
+    enable.add_argument("env", type=Path)
+    commands.add_parser("disable-realtime")
     release = commands.add_parser("deploy")
     release.add_argument("candidate_env", type=Path)
     args = parser.parse_args()
@@ -259,8 +374,16 @@ def main():
         elif args.operation == "matches":
             return 0 if matches(args.image) else 1
         elif args.operation == "configure":
-            slot = active_slot(ROUTE.read_text()) if ROUTE.exists() else "api"
-            print("updated" if write_route(render(args.template.read_text(), slot)) else "unchanged")
+            current = ROUTE.read_text() if ROUTE.exists() else None
+            slot = active_slot(current) if current else "api"
+            config = render(args.template.read_text(), slot)
+            if current and realtime_enabled(current):
+                config = realtime_routes(config)
+            print("updated" if write_route(config) else "unchanged")
+        elif args.operation == "enable-realtime":
+            enable_realtime(args.env)
+        elif args.operation == "disable-realtime":
+            write_route(realtime_routes(clean_route(ROUTE.read_text()), enabled=False))
         else:
             deploy(args.candidate_env)
         return 0
