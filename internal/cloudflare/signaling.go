@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	maxPending   = 1024
+	maxPending   = 4096
 	establishing = "establishing"
 	offered      = "offered"
 	answering    = "answering"

@@ -422,19 +422,42 @@ func (reader historyReader) response(ctx context.Context, query historyQuery) (m
 // same history together, so share identical queries before borrowing a slot.
 const maxConcurrentHistory = 4
 
+var errHistoryBusy = errors.New("history capacity reached")
+
 func (server Server) readHistory(r *http.Request, read func(context.Context) (map[string]any, error)) (map[string]any, error) {
 	key := r.URL.Path + "?" + r.URL.Query().Encode()
 	result, err, _ := server.historyFlights.Do(key, func() (any, error) {
 		// A browser navigating away cannot cancel the query shared by others.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 		defer cancel()
+		cacheEnabled := r.URL.Query().Get("cache") == "1" && len(key) <= 8192
+		var generation uint64
+		if cacheEnabled {
+			value, version, found := server.historyResponses.get(key)
+			if found {
+				return value, nil
+			}
+			generation = version
+		}
+		select {
+		case server.historyWaiting <- struct{}{}:
+			defer func() { <-server.historyWaiting }()
+		default:
+			return nil, errHistoryBusy
+		}
 		select {
 		case server.historySlots <- struct{}{}:
 			defer func() { <-server.historySlots }()
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return read(ctx)
+		value, err := read(ctx)
+		if err == nil && cacheEnabled {
+			if body, marshalErr := json.Marshal(value); marshalErr == nil {
+				server.historyResponses.put(key, generation, value, len(body))
+			}
+		}
+		return value, err
 	})
 	if err != nil {
 		return nil, err
@@ -469,6 +492,11 @@ func (server Server) history(w http.ResponseWriter, r *http.Request) {
 		return reader.response(ctx, query)
 	})
 	if err != nil {
+		if errors.Is(err, errHistoryBusy) {
+			w.Header().Set("Retry-After", "2")
+			fail(w, http.StatusTooManyRequests, "history capacity reached")
+			return
+		}
 		server.storageError(w, "history", err)
 		return
 	}

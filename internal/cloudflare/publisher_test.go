@@ -57,7 +57,7 @@ func newLocalSession(t *testing.T, rtc *Realtime, id string) *localSession {
 	}
 	t.Cleanup(func() { pc.Close() })
 	s := &localSession{id, pc, make(map[string]*webrtc.DataChannel), make(chan receivedFrame, 8)}
-	for i, name := range []string{"readings-measured", "readings-simulation"} {
+	for i, name := range []string{"readings-measured", "readings-simulation", "readings-v2-measured", "readings-v2-simulation"} {
 		negotiated, channelID := true, uint16(i+1)
 		ch, err := pc.CreateDataChannel(name, &webrtc.DataChannelInit{Negotiated: &negotiated, ID: &channelID})
 		if err != nil {
@@ -186,15 +186,26 @@ func checkPublisherLifecycle(t *testing.T) {
 		for _, source := range []string{api.SourceMeasured, api.SourceSimulation} {
 			sample := reading(time.Now().UTC(), source)
 			rtc.Publish(api.Dashboard{DeviceID: sample.DeviceID, Source: source, Latest: &sample, History: []api.Sample{sample}})
-			select {
-			case frame := <-s.received:
-				var got api.Dashboard
-				if err := json.Unmarshal(frame.data, &got); err != nil || frame.label != "readings-"+source ||
-					got.Source != source || got.Latest == nil || !got.Latest.ObservedAt.Equal(sample.ObservedAt) || len(got.History) != 0 {
-					t.Fatalf("unexpected %s frame on %s: %s", s.id, frame.label, frame.data)
+			seen := make(map[string]bool)
+			for range 2 {
+				select {
+				case frame := <-s.received:
+					var got api.Dashboard
+					expectedLegacy := "readings-" + source
+					expectedCompact := "readings-v2-" + source
+					if json.Unmarshal(frame.data, &got) != nil || got.Latest == nil || got.Source != source || !got.Latest.ObservedAt.Equal(sample.ObservedAt) || len(got.History) != 0 || seen[frame.label] || (frame.label != expectedLegacy && frame.label != expectedCompact) {
+						t.Fatalf("unexpected %s frame on %s: %s", s.id, frame.label, frame.data)
+					}
+					if frame.label == expectedCompact {
+						var compact compactSnapshot
+						if json.Unmarshal(frame.data, &compact) != nil || compact.Type != "snapshot" || compact.CandidateRevision == "" {
+							t.Fatalf("invalid compact frame: %s", frame.data)
+						}
+					}
+					seen[frame.label] = true
+				case <-ctx.Done():
+					t.Fatalf("missing %s frame on %s", source, s.id)
 				}
-			case <-ctx.Done():
-				t.Fatalf("missing %s frame on %s", source, s.id)
 			}
 		}
 		if i == 0 {
@@ -203,7 +214,15 @@ func checkPublisherLifecycle(t *testing.T) {
 			for range s.channels {
 				select {
 				case frame := <-s.received:
-					if string(frame.data) != "heartbeat" || seen[frame.label] {
+					valid := string(frame.data) == "heartbeat"
+					if strings.HasPrefix(frame.label, "readings-v2-") {
+						var heartbeat struct {
+							Type       string
+							ObservedAt *time.Time `json:"observed_at"`
+						}
+						valid = json.Unmarshal(frame.data, &heartbeat) == nil && heartbeat.Type == "heartbeat" && heartbeat.ObservedAt != nil
+					}
+					if !valid || seen[frame.label] {
 						t.Fatalf("unexpected heartbeat on %s: %s", frame.label, frame.data)
 					}
 					seen[frame.label] = true

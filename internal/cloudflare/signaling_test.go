@@ -3,6 +3,7 @@ package cloudflare
 import (
 	"encoding/json"
 	"fmt"
+	"golang.org/x/time/rate"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +141,7 @@ func TestSignalingCapacity(t *testing.T) {
 				store = miniredis.RunT(t)
 			}
 			a := signalingNode(t, store, "first")
+			a.admission = rate.NewLimiter(rate.Inf, 0)
 			b := a
 			if shared {
 				b = signalingNode(t, store, "second")
@@ -211,6 +213,7 @@ func TestSharedSignalingExpiresDuringAnswer(t *testing.T) {
 func TestSignalingPendingBurst(t *testing.T) {
 	const viewers = 1000
 	rtc := signalingNode(t, nil, "burst")
+	rtc.admission = rate.NewLimiter(rate.Inf, 0)
 	accepted := 0
 	tokens := make([]string, 0, viewers)
 	for range viewers {
@@ -240,6 +243,7 @@ func TestSignalingPendingBurst(t *testing.T) {
 
 func TestSignalingEstablishAdmission(t *testing.T) {
 	rtc := signalingNode(t, nil, "burst")
+	rtc.admission = rate.NewLimiter(rate.Inf, 0)
 	started := make(chan struct{}, maxConcurrentEstablish)
 	release := make(chan struct{})
 	original := rtc.client.Transport
@@ -303,5 +307,51 @@ func TestSignalingCancellationWhileAnswering(t *testing.T) {
 				t.Fatal("canceled session retained a reservation")
 			}
 		})
+	}
+}
+
+func TestNewSessionRateDoesNotBlockCompletion(t *testing.T) {
+	rtc := signalingNode(t, nil, "limited")
+	rtc.admission = rate.NewLimiter(0, 1)
+	answer, channel := startSignaling(t, rtc)
+	expectSignal(t, rtc, "session", `{"source":"measured"}`, 429)
+	expectSignal(t, rtc, "answer", answer, 200)
+	expectSignal(t, rtc, "channel", channel, 200)
+}
+
+func TestCompletionCapacityPreservesReservation(t *testing.T) {
+	rtc := signalingNode(t, nil, "completion")
+	answer, channel := startSignaling(t, rtc)
+	for range maxConcurrentCompletion {
+		rtc.completionSlots <- struct{}{}
+	}
+	expectSignal(t, rtc, "answer", answer, 429)
+	for range maxConcurrentCompletion {
+		<-rtc.completionSlots
+	}
+	expectSignal(t, rtc, "answer", answer, 200)
+	expectSignal(t, rtc, "channel", channel, 200)
+}
+
+func TestAdmissionRetryScheduleIsBoundedAndDistributesClients(t *testing.T) {
+	var schedule admissionSchedule
+	now := time.Now()
+	if got := schedule.retryAfter(now); got != 2 {
+		t.Fatalf("first retry: %d", got)
+	}
+	for range 1500 {
+		schedule.retryAfter(now)
+	}
+	if got := schedule.retryAfter(now); got < 11 || got > 13 {
+		t.Fatalf("distributed retry: %d", got)
+	}
+	for range 15000 {
+		schedule.retryAfter(now)
+	}
+	if got := schedule.retryAfter(now); got != 60 {
+		t.Fatalf("bounded retry: %d", got)
+	}
+	if got := schedule.retryAfter(now.Add(61 * time.Second)); got != 2 {
+		t.Fatalf("reset retry: %d", got)
 	}
 }

@@ -174,6 +174,37 @@ sudo sh -c 'cd /opt/yukimiru && /usr/local/sbin/yukimiru-api-slot active'
 
 配信サービス自体を意図的に更新する場合は、Ansible実行時に`-e realtime_image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv@sha256:IMAGE_DIGEST`を別途指定します。配信サービス自身の再作成中はSSEやWebRTCが再接続する可能性があります。Redis通知には互換性を維持し、通知形式の変更は配信側で新旧形式を受け取れるようにしてからAPIを更新してください。
 
+### 1万人規模のSFU接続受付
+
+SFUの閲覧者への配信はCloudflareに任せ、GoのRealtimeゲートウェイはPublisherとシグナリングを担当します。新規SFUセッション作成は並行128件、毎秒150件（初期バースト128件）を上限とし、回答・DataChannel割り当てには別枠256件を確保します。接続確立中の予約は最大4,096件、45秒で失効します。容量超過時は429と、次回受付時刻を分散した `Retry-After`（2〜60秒）を返します。これらの設定は1台のゲートウェイを対象とし、接続確立済みの閲覧者数の上限ではありません。
+
+`/api/v1/realtime/session?protocol=2` は、旧 `readings-*` チャネルと並行して `readings-v2-*` のコンパクトなDataChannelを提供します。観測値、センサー状態、サーバー時刻、候補メタデータのリビジョンを配信します。20秒毎のハートビートに最新観測時刻が含まれ、更新を取り逃した画面は必要なときに再取得します。旧クライアント向けのチャネルと10秒間隔のハートビートも利用可能です。公開APIで受け付ける `history=0&cache=1` の最新値と `history/view?cache=1` の履歴応答はそれぞれ1秒・2秒キャッシュします。履歴SQLは従来通り同時4件、待機を含む固有クエリは64件までに制限します。SSEフォールバックは最大512接続です。
+
+`realtime.signaling`（result:offered/completed/busy/unavailable）と既存の `realtime.publications` を監視します。ゲートウェイを複数レプリカに拡張する場合は共有シグナリングストアと受付数の全体調整が必要です。SFUの料金は転送量に応じるため、[公式料金](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)の月間無料枠と実使用量を確認してください。
+
+#### QAエミュレーター比較（2026-12-22）
+
+ラズパイエミュレーターの計測値、QA VM（Linux・2 vCPU）、SFU HTTPモック（各呼出し300ms、ICE待ちを1秒＋0.5秒で模擬）で比較しました。旧・新とも実際のGoシグナリングHTTPハンドラーを通した試験です。接続完了状態はSFUモックが保持し、Cloudflareの実際のWebRTC接続および公開回線の容量を測定する試験ではありません。
+
+| 指標（10,000人） | 改善前 | 改善後 |
+| --- | ---: | ---: |
+| 全員のシグナリング完了 | 171.30秒 | 71.66秒 |
+| P95 | 128.08秒 | 65.93秒 |
+| 受付容量応答 | 28,886 | 9,223 |
+| SFU API要求 | 40,000 | 40,000 |
+| SFUに送る計測JSON | 2,754 B | 957 B |
+
+最新ダッシュボードのHTTP試験（2 CPU設定、10,000要求、HTTP接続プール128、150msの偽ストレージ）では10,000回のストレージ取得が1回に減り、完了時間は12.57秒から0.44秒になりました。PionのローカルWebRTC試験では旧・新チャネル、ハートビート、Publisher再接続を検証します。
+
+再現コマンド（テスト環境のみ）
+
+```sh
+GOMAXPROCS=2 YUKIMIRU_TEST_VIEWERS=10000 YUKIMIRU_SFU_OPTIMIZED=1 YUKIMIRU_TEST_READINGS=/tmp/readings.json go test ./internal/cloudflare -run '^TestSFUConnectionBurst$' -count=1 -v
+GOMAXPROCS=2 YUKIMIRU_API_VIEWERS=10000 go test ./internal/api -run '^TestUnitDashboardHTTPBurst$' -count=1 -v
+```
+
+フロントの `NEXT_PUBLIC_SFU_SCALE=1` を配信する前にAPIと固定Realtimeイメージを更新し、旧クライアント・protocol=2双方の疎通を確認します。ゲートウェイ自身の更新時に接続が一度再確立されます。本番負荷試験は行っていません。
+
 ### GitHubからの即時デプロイ、Atlasの計画・適用
 
 VMへ直接アクセスできる環境では、GitHub Actionsからも本番操作を実行できます。Ansibleの`deploy_ci_public_key`へCI専用のed25519公開鍵を渡すと、ユーザー`yukimiru-deploy`を作成します。この鍵で接続すると、Tailscaleネットワークからの`plan`、`apply`、`deploy`のいずれかとGHCRイメージのダイジェストだけを指定できます。

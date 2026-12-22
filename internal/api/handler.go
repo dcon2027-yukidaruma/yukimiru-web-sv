@@ -49,11 +49,15 @@ type Server struct {
 		http.Handler
 		Publish(Dashboard)
 	}
-	eventsHub      *eventHub
-	relay          *readingRelay
-	historyCache   *redis.Client
-	historyFlights *singleflight.Group
-	historySlots   chan struct{}
+	eventsHub        *eventHub
+	relay            *readingRelay
+	historyCache     *redis.Client
+	historyFlights   *singleflight.Group
+	dashboardFlights *singleflight.Group
+	dashboardCache   *responseCache[selection, []byte]
+	historyResponses *responseCache[string, map[string]any]
+	historyWaiting   chan struct{}
+	historySlots     chan struct{}
 }
 
 func (server Server) Handler() http.Handler {
@@ -68,6 +72,10 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 	}
 	server.historyCache = client
 	server.historyFlights = new(singleflight.Group)
+	server.dashboardFlights = new(singleflight.Group)
+	server.dashboardCache = newResponseCache[selection, []byte](time.Second)
+	server.historyResponses = newResponseCache[string, map[string]any](2 * time.Second)
+	server.historyWaiting = make(chan struct{}, 64)
 	server.historySlots = make(chan struct{}, maxConcurrentHistory)
 	if client != nil {
 		server.relay = newReadingRelay(client)
@@ -135,6 +143,7 @@ func (server Server) middleware(next http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Max-Age", "600")
 				w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 				break
 			}
@@ -238,6 +247,8 @@ func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
 		server.storageError(w, "save", err)
 		return
 	}
+	server.dashboardCache.invalidate(selection{sample.DeviceID, sample.Source})
+	server.historyResponses.clear()
 	server.deliverReading(sample)
 	if server.relay != nil {
 		server.relay.enqueue(sample)
@@ -263,20 +274,67 @@ func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	latestOnly := r.URL.Query().Get("history") == "0"
-	read := server.Store.History
-	if store, ok := server.Store.(LatestStore); latestOnly && ok {
-		read = store.Latest
+	read := func(ctx context.Context) (Dashboard, error) {
+		reader := server.Store.History
+		if store, ok := server.Store.(LatestStore); latestOnly && ok {
+			reader = store.Latest
+		}
+		samples, err := reader(ctx, current.device, current.source)
+		if err != nil {
+			return Dashboard{}, err
+		}
+		now := server.Now()
+		dashboard := buildDashboard(current.device, current.source, samples, now)
+		if latestOnly {
+			dashboard.History = []Sample{}
+		}
+		dashboard.Candidates = cachedCandidates(ctx, server.Cache, dashboard, now)
+		dashboard.CandidateRevision = CandidateRevision(dashboard.Candidates)
+		return dashboard, nil
 	}
-	samples, err := read(r.Context(), current.device, current.source)
+	if latestOnly {
+		cacheEnabled := r.URL.Query().Get("cache") == "1"
+		key := current.device + ":" + current.source
+		if cacheEnabled {
+			key += ":cached"
+		}
+		result, err, _ := server.dashboardFlights.Do(key, func() (any, error) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			var generation uint64
+			if cacheEnabled {
+				body, version, found := server.dashboardCache.get(current)
+				if found {
+					return body, nil
+				}
+				generation = version
+			}
+			dashboard, err := read(ctx)
+			if err != nil {
+				return nil, err
+			}
+			body, err := json.Marshal(dashboard)
+			if err == nil && cacheEnabled {
+				server.dashboardCache.put(current, generation, body, len(body))
+			}
+			return body, err
+		})
+		if err != nil {
+			server.storageError(w, "history", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write(result.([]byte)); err != nil {
+			slog.Error("write response", "error", err)
+		}
+		return
+	}
+	dashboard, err := read(r.Context())
 	if err != nil {
 		server.storageError(w, "history", err)
 		return
 	}
-	now := server.Now()
-	dashboard := buildDashboard(current.device, current.source, samples, now)
-	if latestOnly {
-		dashboard.History = []Sample{}
-	}
-	dashboard.Candidates = cachedCandidates(r.Context(), server.Cache, dashboard, now)
 	writeJSON(w, http.StatusOK, dashboard)
 }

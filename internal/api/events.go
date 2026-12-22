@@ -9,11 +9,12 @@ import (
 )
 
 const (
-	eventHeartbeat    = 15 * time.Second
-	eventRefresh      = time.Minute
-	eventWriteTimeout = 5 * time.Second
-	refreshMessage    = "data: refresh\n\n"
-	heartbeatMessage  = ": heartbeat\n\n"
+	eventHeartbeat     = 15 * time.Second
+	maxFallbackStreams = 512
+	eventRefresh       = time.Minute
+	eventWriteTimeout  = 5 * time.Second
+	refreshMessage     = "data: refresh\n\n"
+	heartbeatMessage   = ": heartbeat\n\n"
 )
 
 type selection struct{ device, source string }
@@ -21,10 +22,11 @@ type selection struct{ device, source string }
 type eventHub struct {
 	mu          sync.Mutex
 	subscribers map[selection]map[chan struct{}]struct{}
+	slots       chan struct{}
 }
 
 func newEventHub() *eventHub {
-	return &eventHub{subscribers: make(map[selection]map[chan struct{}]struct{})}
+	return &eventHub{subscribers: make(map[selection]map[chan struct{}]struct{}), slots: make(chan struct{}, maxFallbackStreams)}
 }
 
 func (hub *eventHub) subscribe(current selection) (<-chan struct{}, func()) {
@@ -63,6 +65,16 @@ func (server Server) events(w http.ResponseWriter, r *http.Request) {
 	if err := ValidateSelection(current.device, current.source); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if r.Method != http.MethodHead {
+		select {
+		case server.eventsHub.slots <- struct{}{}:
+			defer func() { <-server.eventsHub.slots }()
+		default:
+			w.Header().Set("Retry-After", "15")
+			fail(w, http.StatusServiceUnavailable, "fallback stream capacity reached")
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store, no-transform")
