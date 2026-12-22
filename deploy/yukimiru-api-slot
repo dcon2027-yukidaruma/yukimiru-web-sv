@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Switch the API between two Compose services using Traefik's file provider."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+ROUTE = Path("traefik/dynamic.yaml")
+ENV = Path(".env")
+HEADER = "X-Yukimiru-Deployment-Slot"
+SLOTS = ("api", "api-green")
+BACKEND = re.compile(r"(?m)^(\s*- url: http://)(api(?:-green)?)(:8080)$")
+MARKER = re.compile(rf"(?m)^(\s*{HEADER}: )(api(?:-green)?)$")
+DRAIN_SECONDS = 10
+PROBE_BLOCK = re.compile(r"(?ms)^    # BEGIN release probe\n.*?^    # END release probe\n")
+
+
+def active_slot(config):
+    matches = BACKEND.findall(config)
+    if len(matches) != 1:
+        raise ValueError("Expected exactly one managed API backend in Traefik configuration.")
+    slot = matches[0][1]
+    markers = MARKER.findall(config)
+    if markers and (len(markers) != 1 or markers[0][1] != slot):
+        raise ValueError("Traefik backend and deployment marker disagree.")
+    return slot
+
+
+def clean_route(config):
+    return PROBE_BLOCK.sub("", config)
+
+
+def probe_route(config, candidate, host):
+    # A temporary internal router checks the candidate over the same Docker
+    # network and proxy before it can receive regular API requests.
+    router = (
+        "    # BEGIN release probe\n"
+        "    release-probe:\n"
+        f"      rule: Host(`{host}`) && Path(`/healthz`)\n"
+        "      entryPoints: [internal]\n"
+        "      service: release-probe\n"
+        "    # END release probe\n"
+    )
+    backend = (
+        "    # BEGIN release probe\n"
+        "    release-probe:\n"
+        "      loadBalancer:\n"
+        "        servers:\n"
+        f"          - url: http://{candidate}:8080/\n"
+        "    # END release probe\n"
+    )
+    return config.replace("  routers:\n", "  routers:\n" + router).replace(
+        "  services:\n", "  services:\n" + backend
+    )
+
+
+def render(config, slot):
+    config = clean_route(config)
+    active_slot(config)
+    config = BACKEND.sub(rf"\g<1>{slot}\g<3>", config)
+    if not MARKER.search(config):
+        # Upgrade the existing file-provider configuration in place. Both the
+        # internal and HTTPS routers use the same API service.
+        config = config.replace("      service: api\n", "      service: api\n      middlewares: [release-slot]\n")
+        config = config.replace(
+            "  services:\n",
+            f"  middlewares:\n    release-slot:\n      headers:\n"
+            f"        customResponseHeaders:\n          {HEADER}: {slot}\n  services:\n",
+        )
+    else:
+        config = MARKER.sub(rf"\g<1>{slot}", config)
+    if not MARKER.search(config) or config.count("      service: api\n") != config.count(
+        "      middlewares: [release-slot]\n"
+    ):
+        raise ValueError("Could not attach the deployment marker to all API routers.")
+    return config
+
+
+def write_file(path, content, mode):
+    if path.exists() and path.read_text() == content:
+        return False
+    # Traefik watches the mounted parent directory, so an atomic rename
+    # publishes a complete file without restarting the proxy.
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fchmod(stream.fileno(), mode)
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return True
+
+
+def write_route(config):
+    return write_file(ROUTE, config, 0o644)
+
+
+def compose(env, *args, capture=False):
+    return subprocess.run(
+        ["docker", "compose", "--env-file", str(env), "-f", "compose.yaml", "--profile", "green", *args],
+        check=True, text=True, stdout=subprocess.PIPE if capture else None,
+    ).stdout
+
+
+def container_id(env, slot):
+    return compose(env, "ps", "-q", slot, capture=True).strip()
+
+
+def container_state(env, slot):
+    container = container_id(env, slot)
+    if not container:
+        return None
+    return subprocess.check_output(
+        ["docker", "inspect", "--format", "{{.Config.Image}} {{.State.Health.Status}}", container],
+        text=True,
+    ).strip()
+
+
+def read_image(env):
+    with env.open() as stream:
+        images = [line.rstrip("\n").removeprefix("API_IMAGE=") for line in stream if line.startswith("API_IMAGE=")]
+    if len(images) != 1 or not images[0]:
+        raise ValueError("Expected exactly one API_IMAGE in candidate environment.")
+    return images[0]
+
+
+def reconcile_environment(current, slot, candidate_env):
+    if not ENV.exists() or not current or not current.endswith(" healthy"):
+        return
+    live_image = current.removesuffix(" healthy")
+    if live_image in (read_image(ENV), read_image(candidate_env)):
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_./:@-]+", live_image):
+        raise ValueError("Unexpected running image reference.")
+    version = subprocess.check_output(
+        ["docker", "inspect", "--format", '{{index .Config.Labels "com.datadoghq.tags.version"}}', container_id(ENV, slot)],
+        text=True,
+    ).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.:+-]+", version):
+        version = "unknown"
+    content = re.sub(r"(?m)^API_IMAGE=.*$", lambda _: f"API_IMAGE={live_image}", ENV.read_text())
+    content = re.sub(r"(?m)^API_VERSION=.*$", lambda _: f"API_VERSION={version}", content)
+    write_file(ENV, content, 0o600)
+
+
+def health(host="api.yukimiru.iy0306.com"):
+    request = urllib.request.Request(
+        os.environ.get("YUKIMIRU_HEALTH_URL", "http://127.0.0.1:8080/healthz"), headers={"Host": host}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            if response.status == 200:
+                return True, response.headers.get(HEADER)
+    except (OSError, urllib.error.URLError):
+        pass
+    return False, None
+
+
+def wait_route(config, timeout=30, host="api.yukimiru.iy0306.com"):
+    expected = active_slot(config) if MARKER.search(config) else None
+    deadline = time.monotonic() + timeout
+    while True:
+        ok, marker = health(host)
+        if ok and marker == (expected if host == "api.yukimiru.iy0306.com" else None):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def stop(env, slot):
+    try:
+        compose(env, "stop", "--timeout", "15", slot)
+    except subprocess.CalledProcessError:
+        print(f"Could not stop {slot}; leaving it available.", file=sys.stderr)
+
+
+def matches(image):
+    config = ROUTE.read_text()
+    ok, marker = health()
+    return (
+        container_state(ENV, active_slot(config)) == f"{image} healthy"
+        and ok and marker == (active_slot(config) if MARKER.search(config) else None)
+    )
+
+
+def deploy(candidate_env):
+    original = clean_route(ROUTE.read_text())
+    old = active_slot(original)
+    old_env = ENV if ENV.exists() else candidate_env
+    current = container_state(old_env, old)
+    # Never replace a service that may still be receiving traffic. On a fresh
+    # installation the initial service can be started directly.
+    candidate = old if not ENV.exists() and current is None else SLOTS[1 - SLOTS.index(old)]
+    ok, marker = health()
+    expected_marker = old if MARKER.search(original) else None
+    if ((current and current.endswith(" healthy")) or (ok and marker != expected_marker)) and not wait_route(original):
+        raise RuntimeError("The current Traefik configuration could not be confirmed; both slots are preserved.")
+    reconcile_environment(current, old, candidate_env)
+
+    # The healthy previous service remains running throughout validation.
+    switched = False
+    committed = False
+    try:
+        compose(candidate_env, "up", "-d", "--wait", "--wait-timeout", "120", "--no-deps", candidate)
+        if container_state(candidate_env, candidate) != f"{read_image(candidate_env)} healthy":
+            raise RuntimeError("Candidate image or health check does not match the requested deployment.")
+        probe_host = f"{uuid.uuid4().hex}.api-slot.invalid"
+        switched = True
+        write_route(probe_route(original, candidate, probe_host))
+        if not wait_route(original, host=probe_host):
+            raise RuntimeError("Candidate could not be reached through Traefik before switching.")
+        target = render(original, candidate)
+        write_route(target)
+        if not wait_route(target):
+            raise RuntimeError("Traefik did not serve the healthy candidate.")
+        os.replace(candidate_env, ENV)
+        committed = True
+    finally:
+        if not committed:
+            # Restore and verify the original route before stopping a candidate
+            # that Traefik might still be using.
+            if switched:
+                write_route(original)
+            if candidate != old and (not switched or wait_route(original)):
+                stop(old_env, candidate)
+
+    print(f"Traefik switched from {old} to {candidate}.", flush=True)
+    if candidate != old:
+        time.sleep(DRAIN_SECONDS)
+        stop(ENV, old)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="operation", required=True)
+    commands.add_parser("active")
+    verify = commands.add_parser("matches")
+    verify.add_argument("image")
+    configure = commands.add_parser("configure")
+    configure.add_argument("template", type=Path)
+    release = commands.add_parser("deploy")
+    release.add_argument("candidate_env", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.operation == "active":
+            print(active_slot(ROUTE.read_text()) if ROUTE.exists() else "api")
+        elif args.operation == "matches":
+            return 0 if matches(args.image) else 1
+        elif args.operation == "configure":
+            slot = active_slot(ROUTE.read_text()) if ROUTE.exists() else "api"
+            print("updated" if write_route(render(args.template.read_text(), slot)) else "unchanged")
+        else:
+            deploy(args.candidate_env)
+        return 0
+    except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError) as error:
+        print(f"API slot operation failed: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

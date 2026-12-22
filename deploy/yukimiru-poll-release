@@ -7,14 +7,8 @@ reference=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{
 digest=${reference##*@}
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 65
 cd /opt/yukimiru
-if grep -Fxq "API_IMAGE=$repository@$digest" .env; then
-    # Older Ansible runs could record a candidate without ever starting it.
-    api_id=$(docker compose -f compose.yaml ps -q api)
-    if [[ -n $api_id ]]; then
-        active=$(docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' "$api_id")
-        if [[ $active == "$repository@$digest healthy" ]]; then
-            exit 0
-        fi
-    fi
+if grep -Fxq "API_IMAGE=$repository@$digest" .env &&
+    /usr/local/sbin/yukimiru-api-slot matches "$repository@$digest"; then
+    exit 0
 fi
 exec /usr/local/sbin/yukimiru-release auto-deploy "$digest"

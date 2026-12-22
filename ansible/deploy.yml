@@ -47,8 +47,8 @@
         state: started
         enabled: true
 
-    - name: Pause release polling before changing readings storage
-      when: r2_migrate_readings | bool or r2_rollback_sync_confirmed | default(false) | bool
+    - name: Pause release polling while changing deployment configuration
+      when: operation == 'deploy'
       block:
         - name: Check for the installed release timer
           ansible.builtin.stat:
@@ -106,6 +106,14 @@
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../deploy/yukimiru-backup-mariadb"
         dest: /usr/local/sbin/yukimiru-backup-mariadb
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install API slot manager
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/yukimiru-api-slot"
+        dest: /usr/local/sbin/yukimiru-api-slot
         owner: root
         group: root
         mode: "0755"

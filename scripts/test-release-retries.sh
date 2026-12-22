@@ -44,6 +44,19 @@ case "$*" in
     *) echo "Unexpected docker command" >&2; exit 1 ;;
 esac
 EOF
+cat > "$bin/yukimiru-api-slot" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+case "$1" in
+    matches) [[ $(sed -n 's/^API_IMAGE=//p' .env) == "$2" && ${HEALTH:-fail} == ok ]] ;;
+    deploy)
+        sed -n 's/^API_IMAGE=//p' "$2" >> events
+        [[ ${HEALTH:-fail} == ok ]] || exit 1
+        mv "$2" .env
+        ;;
+    *) exit 64 ;;
+esac
+MOCK
 chmod +x "$bin"/*
 for stub in df wall curl flock chown; do
     ln -s docker "$bin/$stub"
@@ -59,6 +72,7 @@ poll=$bin/yukimiru-poll-release
 release=$bin/yukimiru-release
 expect_failure() {
     if "$@" > log 2>&1; then
+        cat log >&2
         echo "Expected failure from $*" >&2
         exit 1
     fi
@@ -78,7 +92,7 @@ for attempt in 1 2 3; do
     expect_failure "$poll"
     grep -Fq "failed ($attempt/3)" log
     [[ $(cat .release-attempts) == "$candidate $attempt" ]]
-    printf 'dump\napply\n%s@%s\n%s@%s\n' "$repository" "$candidate" "$repository" "$old" >> expected
+    printf 'dump\napply\n%s@%s\n' "$repository" "$candidate" >> expected
     cmp events expected
 done
 for _ in {1..8}; do

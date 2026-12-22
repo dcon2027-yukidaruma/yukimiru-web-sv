@@ -20,19 +20,31 @@
         mode: "0600"
       no_log: true
 
-    - name: Configure Traefik
+    - name: Configure Traefik entry points
       ansible.builtin.template:
-        src: "{{ item.template }}"
-        dest: "{{ deploy_directory }}/traefik/{{ item.target }}"
+        src: traefik.yml.j2
+        dest: "{{ deploy_directory }}/traefik/traefik.yaml"
         owner: root
         group: root
         mode: "0644"
-      loop:
-        - template: traefik.yml.j2
-          target: traefik.yaml
-        - template: dynamic.yml.j2
-          target: dynamic.yaml
       register: traefik_config
+      when: operation == 'deploy'
+
+    - name: Stage Traefik routing template
+      ansible.builtin.template:
+        src: dynamic.yml.j2
+        dest: "{{ candidate_env.path }}.route"
+        owner: root
+        group: root
+        mode: "0600"
+      when: operation == 'deploy'
+
+    - name: Configure routers without changing the active API slot
+      ansible.builtin.command:
+        argv: [flock, -w, "120", /run/lock/yukimiru-release.lock, /usr/local/sbin/yukimiru-api-slot, configure, "{{ candidate_env.path }}.route"]
+        chdir: "{{ deploy_directory }}"
+      register: route_config
+      changed_when: route_config.stdout == 'updated'
       when: operation == 'deploy'
 
     - name: Start MariaDB and wait for health check
@@ -98,9 +110,9 @@
         - name: Migrate all readings to R2 before enabling the new store
           when: r2_migrate_readings | bool
           block:
-            - name: Stop old ingestion while copying history
+            - name: Stop ingestion in both slots while copying history
               ansible.builtin.command:
-                argv: "{{ compose_command + ['stop', 'api'] }}"
+                argv: "{{ compose_command + ['--profile', 'green', 'stop', 'api', 'api-green'] }}"
                 chdir: "{{ deploy_directory }}"
               changed_when: true
             - name: Copy MariaDB readings to R2
@@ -109,57 +121,29 @@
                 chdir: "{{ deploy_directory }}"
               changed_when: true
 
-        - name: Start application and reverse proxy
+        - name: Start the shared infrastructure
           ansible.builtin.command:
-            argv: "{{ compose_command + ['up', '-d', '--wait', '--remove-orphans'] }}"
+            argv: "{{ compose_command + ['up', '-d', '--wait', '--no-deps', 'redis', 'traefik'] + (['cloudflared'] if public_mode == 'tunnel' else []) + (['datadog'] if dd_api_key | default('') | length > 0 else []) }}"
             chdir: "{{ deploy_directory }}"
           changed_when: true
 
-        - name: Restart Traefik when configuration has changed
+        - name: Restart Traefik when static configuration has changed
           ansible.builtin.command:
             argv: "{{ compose_command + ['restart', 'traefik'] }}"
             chdir: "{{ deploy_directory }}"
           when: traefik_config.changed
           changed_when: true
 
-        - name: Check the API through Traefik
-          ansible.builtin.uri:
-            url: http://127.0.0.1:8080/healthz
-            headers:
-              Host: api.yukimiru.iy0306.com
-            status_code: 200
-          register: api_health
-          until: api_health.status == 200
-          retries: 12
-          delay: 5
-
-        - name: Find the running API container
+        - name: Verify and switch the API slot under the release lock
           ansible.builtin.command:
-            argv: "{{ compose_command + ['ps', '-q', 'api'] }}"
-            chdir: "{{ deploy_directory }}"
-          register: running_api
-          changed_when: false
-          failed_when: running_api.rc != 0 or not running_api.stdout
-
-        - name: Confirm the healthy API is the candidate before publishing
-          ansible.builtin.command:
-            argv:
-              - docker
-              - inspect
-              - --format
-              - "{% raw %}{{.Config.Image}} {{.State.Health.Status}}{% endraw %}"
-              - "{{ running_api.stdout }}"
-          register: active_image
-          changed_when: false
-          failed_when: active_image.rc != 0 or active_image.stdout != api_image ~ ' healthy'
-
-        - name: Atomically publish the verified environment
-          ansible.builtin.command:
-            argv: ['mv', '-f', '--', "{{ candidate_env.path }}", '.env']
+            argv: [flock, -w, "120", /run/lock/yukimiru-release.lock, /usr/local/sbin/yukimiru-api-slot, deploy, "{{ candidate_env.path }}"]
             chdir: "{{ deploy_directory }}"
           changed_when: true
   always:
     - name: Remove uncommitted candidate credentials
       ansible.builtin.file:
-        path: "{{ candidate_env.path }}"
+        path: "{{ item }}"
         state: absent
+      loop:
+        - "{{ candidate_env.path }}"
+        - "{{ candidate_env.path }}.route"

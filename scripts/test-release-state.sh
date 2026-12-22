@@ -20,9 +20,15 @@ for script in deploy/yukimiru-*; do
         -e "s|/run/lock|$work|g" -e "s|export PATH=|export PATH=$work/bin:|" \
         "$script" > "$work/bin/${script##*/}"
 done
-for command in chown flock; do
-    printf '#!/bin/bash\nexit 0\n' > "$work/bin/$command"
-done
+printf '#!/bin/bash\nexit 0\n' > "$work/bin/chown"
+cat > "$work/bin/flock" <<'MOCK'
+#!/bin/bash
+if [[ $1 == -w ]]; then
+    shift 3
+    exec "$@"
+fi
+exit 0
+MOCK
 cat > "$work/bin/df" <<'MOCK'
 #!/bin/bash
 echo 'Filesystem 1024-blocks Used Available'
@@ -59,30 +65,36 @@ case "$1" in
     *) exit 64 ;;
 esac
 MOCK
-cat > "$work/bin/curl" <<'MOCK'
+cat > "$work/bin/yukimiru-api-slot" <<'MOCK'
 #!/bin/bash
 set -eu
-if [[ $(cat running) == "$NEW_IMAGE" ]]; then
-    [[ ${FAIL:-} != health ]]
-fi
+cd "$STATE_DIR"
+case "$1" in
+    configure) echo updated ;;
+    matches) [[ -s running && $(cat running) == "$2" && ${HEALTH:-healthy} == healthy ]] ;;
+    deploy)
+        if [[ -n ${ANSIBLE_PHASE:-} ]]; then
+            cmp .env original
+            [[ ${FAIL:-} != health && ${FAIL:-} != drift ]] || exit 1
+        else
+            if [[ -s running && $(cat running) != "$NEW_IMAGE" ]]; then
+                sed -i.bak -e "s|^API_IMAGE=.*|API_IMAGE=$(cat running)|" -e 's/^API_VERSION=.*/API_VERSION=previous/' .env
+            fi
+            echo "$NEW_IMAGE" >> attempts
+            [[ ${FAIL:-} != health ]] || exit 1
+        fi
+        echo "$NEW_IMAGE" > running
+        mv "$2" .env
+        ;;
+    *) exit 64 ;;
+esac
 MOCK
 chmod +x "$work/bin/"*
 
-# Execute the real Ansible transaction unprivileged. The URI module simulates Traefik.
+# Execute the real Ansible transaction unprivileged with an isolated slot manager.
 cp -R ansible/templates "$work/"
-sed -e '/owner: root/d' -e '/group: root/d' -e 's/ansible.builtin.uri:/mock_uri:/' \
-    -e 's/retries: 12/retries: 1/; s/delay: 5/delay: 0/' -e "s|/usr/local/sbin|$work/bin|g" \
+sed -e '/owner: root/d' -e '/group: root/d' -e "s|/usr/local/sbin|$work/bin|g" -e "s|/run/lock|$work|g" \
     ansible/deploy-candidate.yml > "$work/deploy-candidate.yml"
-cat > "$work/library/mock_uri.py" <<'MOCK'
-#!/usr/bin/python
-import json, os
-from pathlib import Path
-state = Path(os.environ["STATE_DIR"])
-assert (state / ".env").read_bytes() == (state / "original").read_bytes()
-assert (state / "running").read_text().strip() == os.environ["NEW_IMAGE"]
-failed = os.getenv("FAIL") == "health"
-print(json.dumps({"status": 503 if failed else 200, "failed": failed}))
-MOCK
 cat > "$work/test.yml" <<'PLAY'
 - hosts: localhost
   gather_facts: false
@@ -130,7 +142,7 @@ grep -Fxq 'DB_PASSWORD=candidate-test-password' "$work/.env"
 echo "$old" > "$work/running"
 poll="$work/bin/yukimiru-poll-release"
 if FAIL=health "$poll"; then exit 1; fi
-[[ $(cat "$work/attempts") == "$(printf '%s\n%s' "$new" "$old")" ]]
+[[ $(cat "$work/attempts") == "$new" ]]
 grep -Fxq "API_IMAGE=$old" "$work/.env"
 grep -Fxq 'API_VERSION=previous' "$work/.env"
 "$poll"

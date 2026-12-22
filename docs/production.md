@@ -145,7 +145,7 @@ GitHub ActionsでPRおよび`main`の整形、lint、ビルド、単体・結合
 
 GitHub Actionsの「Atlas apply (pull deployment)」を`main`から手動実行すると、現在の検証済みイメージへのマイグレーションとデプロイを要求できます。組織メンバーに限定されます。Actionsの成功は要求の登録を表し、実際の適用結果はVMのログで確認します。
 
-VMではAnsibleが`yukimiru-release.timer`を管理し、2分ごとに`production`タグを確認します。未適用のダイジェストが見つかると、イメージからマイグレーションファイルを展開してAtlasで適用し、APIを更新します。起動またはTraefikの疎通に失敗した場合は以前のアプリケーションイメージへの復帰を試みます。データベースの変更は別途互換性を考慮してください。
+VMではAnsibleが`yukimiru-release.timer`を管理し、2分ごとに`production`タグを確認します。未適用のダイジェストが見つかると、イメージからマイグレーションファイルを展開してAtlasで適用し、APIを更新します。APIは青（`api`）と緑（`api-green`）の2スロットを交互に使います。待機側のコンテナーのヘルスチェックとTraefik経由の事前疎通が成功したら、Traefikの動的設定をアトミックに更新します。`/healthz`の応答と`X-Yukimiru-Deployment-Slot`ヘッダーで切り替えを確認してから環境ファイルを確定し、10秒のドレイン時間を経て旧APIを停止します。候補の起動や切り替えに失敗した場合は、旧APIを継続使用し、必要に応じてTraefikの旧設定を復元します。
 
 GHCRのイメージが非公開の場合は、ホストのroot Docker設定にパッケージRead権限のみの資格情報を登録します。Ansibleに`ghcr_read_user`と`ghcr_read_token`を渡すと登録できます。GHCRパッケージの書き込み権限は組織の開発者へ限定してください。
 
@@ -154,8 +154,13 @@ GHCRのイメージが非公開の場合は、ホストのroot Docker設定に�
 ```bash
 sudo systemctl status yukimiru-release.timer
 sudo journalctl -u yukimiru-release.service -n 100
-sudo docker compose -f /opt/yukimiru/compose.yaml ps
+sudo docker compose -f /opt/yukimiru/compose.yaml --profile green ps
+sudo sh -c 'cd /opt/yukimiru && /usr/local/sbin/yukimiru-api-slot active'
 ```
+
+通常のAPIイメージ更新でTraefikやDBを再起動する必要はありません。前後のAPIが一時的に並行稼働するため、マイグレーションは旧バージョンと互換性がある変更から段階的に適用してください。長時間のSSEなどは旧プロセスの終了時に再接続が発生します。ストレージ方式の変更、Traefik自体の更新、インフラの障害は無停止更新の対象外です。
+
+既存VMに本方式を初めて導入するときは、リリースタイマーを止め、実行中リリースが終了したことを確認した上で、新しい`deploy/compose.yaml`、`yukimiru-api-slot`、`yukimiru-release`、`yukimiru-poll-release`をAnsibleと同じ配置先に設置します。現在の`api`とTraefikはそのまま稼働させ、タイマーを再開すると次の更新から切り替えが有効になります。
 
 ### GitHubからの即時デプロイ、Atlasの計画・適用
 
@@ -189,12 +194,13 @@ R2への移行が完了したVMで、MariaDBやRedisの障害によりAPIを新�
 3. 管理端末のリポジトリで、`DEPLOY_HOST`に配備先のSSH接続名を指定して実行します。`direct`構成では`-f -`の直前に`-f /opt/yukimiru/compose.direct.yaml`を追加します。
 
 ```bash
-ssh -T "$DEPLOY_HOST" 'sudo -n flock -n /run/lock/yukimiru-release.lock \
-  docker compose --env-file /opt/yukimiru/.env \
-  -f /opt/yukimiru/compose.yaml -f - up -d --wait --pull never' < deploy/compose.r2.yaml
+slot=$(ssh "$DEPLOY_HOST" "sudo -n sh -c 'cd /opt/yukimiru && /usr/local/sbin/yukimiru-api-slot active'")
+ssh -T "$DEPLOY_HOST" "sudo -n flock -n /run/lock/yukimiru-release.lock \
+  docker compose --profile green --env-file /opt/yukimiru/.env \
+  -f /opt/yukimiru/compose.yaml -f - up -d --wait --pull never $slot traefik" < deploy/compose.r2.yaml
 ```
 
-追加のCompose設定は標準入力から渡します。R2の設定が欠けていると起動前に停止します。MariaDB、Redis、Atlasを起動せず、APIはキャッシュを使わずに候補を計算します。Redis経由のインスタンス間通知も停止します。TraefikはAPIのヘルスチェックを待ちます。TunnelとDatadogには配備済みのプロファイルを使います。既存のDBとキャッシュを残すため、`down`や`--remove-orphans`は使いません。
+追加のCompose設定は標準入力から渡します。R2の設定が欠けていると起動前に停止します。MariaDB、Redis、Atlasを起動せず、APIはキャッシュを使わずに候補を計算します。Redis経由のインスタンス間通知も停止します。起動対象には稼働側APIスロットとTraefikを指定し、必要な場合は`cloudflared`や`datadog`も追加します。既存のDBとキャッシュを残すため、`down`や`--remove-orphans`は使いません。
 
 VM上で次のコマンドを実行します。`/healthz`が200を返し、機器の次の送信後に`latest.observed_at`が更新されることを確認します。機器IDは実際の値に置き換えてください。
 

@@ -36,20 +36,43 @@
         owner: root
         group: root
         mode: "0644"
-    - name: Render direct Traefik configuration
+    - name: Install API slot manager
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/yukimiru-api-slot"
+        dest: /usr/local/sbin/yukimiru-api-slot
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Render direct Traefik entry points
       ansible.builtin.template:
-        src: "{{ item.template }}"
-        dest: "{{ deploy_directory }}/traefik/{{ item.target }}"
+        src: traefik.yml.j2
+        dest: "{{ deploy_directory }}/traefik/traefik.yaml"
         owner: root
         group: root
         mode: "0644"
         backup: true
-      loop:
-        - template: traefik.yml.j2
-          target: traefik.yaml
-        - template: dynamic.yml.j2
-          target: dynamic.yaml
       register: ingress_config
+
+    - name: Stage direct routing template
+      ansible.builtin.template:
+        src: dynamic.yml.j2
+        dest: "{{ deploy_directory }}/.direct-route"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Configure direct routers while retaining the serving API slot
+      ansible.builtin.command:
+        argv: [flock, -w, "120", /run/lock/yukimiru-release.lock, /usr/local/sbin/yukimiru-api-slot, configure, .direct-route]
+        chdir: "{{ deploy_directory }}"
+      register: direct_route
+      changed_when: direct_route.stdout == 'updated'
+
+    - name: Remove staged direct route
+      ansible.builtin.file:
+        path: "{{ deploy_directory }}/.direct-route"
+        state: absent
     - name: Publish ports without restarting the API or database
       ansible.builtin.command:
         argv: "{{ ['flock', '-w', '120', '/run/lock/yukimiru-release.lock'] + compose_command + ['up', '-d', '--no-deps', '--pull', 'never', 'traefik'] }}"
