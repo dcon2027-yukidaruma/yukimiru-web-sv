@@ -15,6 +15,7 @@ require (
 	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/redis/go-redis/v9 v9.24.1
+	golang.org/x/sync v0.23.0
 )
 
 require (

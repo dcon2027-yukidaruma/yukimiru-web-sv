@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	maxPending   = 256
+	maxPending   = 1024
 	establishing = "establishing"
 	offered      = "offered"
 	answering    = "answering"
@@ -19,6 +19,7 @@ const (
 )
 
 var errInvalidSession = errors.New("invalid signaling session")
+var errSignalingCapacity = errors.New("too many pending sessions")
 
 type signalingSession struct {
 	token, id, source, publisher string
@@ -45,18 +46,25 @@ func (rtc *Realtime) advance(ctx context.Context, s signalingSession, from, to s
 	}
 	defer rtc.mu.Unlock()
 	now := time.Now()
-	for token, pending := range rtc.pending {
-		if !now.Before(pending.expires) || pending.publisher != rtc.publisher {
-			delete(rtc.pending, token)
+	if from == "" && (!now.Before(rtc.nextCleanup) || len(rtc.pending) >= maxPending) {
+		for token, pending := range rtc.pending {
+			if !now.Before(pending.expires) || pending.publisher != rtc.publisher {
+				delete(rtc.pending, token)
+			}
 		}
+		rtc.nextCleanup = now.Add(time.Second)
 	}
 	pending := rtc.pending[s.token]
+	if pending.phase != "" && (!now.Before(pending.expires) || pending.publisher != rtc.publisher) {
+		delete(rtc.pending, s.token)
+		pending = signalingSession{}
+	}
 	if pending.phase != from {
 		return s, errInvalidSession
 	}
 	if from == "" {
 		if len(rtc.pending) >= maxPending {
-			return s, errors.New("too many pending sessions")
+			return s, errSignalingCapacity
 		}
 		pending = s
 		pending.expires = now.Add(signalingTimeout)
@@ -73,6 +81,18 @@ func (rtc *Realtime) advance(ctx context.Context, s signalingSession, from, to s
 	return pending, nil
 }
 
+// Release a failed reservation even when the client disconnected while the
+// SFU request was in progress and canceled the original request context.
+func (rtc *Realtime) releaseSignaling(ctx context.Context, session signalingSession, phases ...string) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	for _, phase := range phases {
+		if _, err := rtc.advance(cleanup, session, phase, ""); err == nil {
+			return
+		}
+	}
+}
+
 // The sorted set bounds outstanding offers across replicas, including SFU
 // setup. Only reservation sets the session's TTL. Use Redis time for all nodes.
 var advanceSignaling = redis.NewScript(`
@@ -85,7 +105,7 @@ if from == '' then
     local ttl, limit = tonumber(ARGV[5]), tonumber(ARGV[6])
     redis.call('ZREMRANGEBYSCORE', sessions, '-inf', now)
     if redis.call('ZCARD', sessions) >= limit then
-        return redis.error_reply('too many pending sessions')
+        return {'capacity'}
     end
     redis.call('ZADD', sessions, now + ttl, key)
     redis.call('PEXPIRE', sessions, ttl)
@@ -113,6 +133,9 @@ func (rtc *Realtime) advanceShared(ctx context.Context, s signalingSession, from
 	}
 	if err != nil {
 		return s, err
+	}
+	if len(values) == 1 && values[0] == "capacity" {
+		return s, errSignalingCapacity
 	}
 	if len(values) != 2 || values[1] == "" || ((from == offered || from == answered) && values[0] == "") {
 		return s, errors.New("incomplete shared signaling state")

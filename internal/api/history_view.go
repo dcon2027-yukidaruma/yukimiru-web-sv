@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -23,22 +24,22 @@ const maxGraphBuckets = 256
 const maxDeltaBuckets = 16
 
 type viewMetric struct {
-	sensor, key           string
-	low, high             float64
-	integer, uncalibrated bool
+	id     int
+	sensor string
 }
 
+// IDs are stable and defined in the history_metrics migration.
 var viewMetrics = map[string]viewMetric{
-	"am2302:temperature_c":    {"am2302", "temperature_c", -40, 80, false, false},
-	"am2302:humidity_percent": {"am2302", "humidity_percent", 0, 100, false, false},
-	"ds18b20:temperature_c":   {"ds18b20", "temperature_c", -55, 125, false, false},
-	"hc_sr04:distance_cm":     {"hc_sr04", "distance_cm", 2, 400, false, true},
-	"hx711_10kg:counts":       {"hx711_10kg", "counts", -8388608, 8388607, true, true},
-	"hx711_5kg:counts":        {"hx711_5kg", "counts", -8388608, 8388607, true, true},
-	"uart:distance_mm":        {"uart", "distance_mm", 20, 3000, true, true},
-	"ads1115:bend_1.volts":    {"ads1115", "bend_1.volts", -4.096, 4.096, false, true},
-	"ads1115:bend_2.volts":    {"ads1115", "bend_2.volts", -4.096, 4.096, false, true},
-	"ads1115:rpr_220.volts":   {"ads1115", "rpr_220.volts", -4.096, 4.096, false, true},
+	"am2302:temperature_c":    {1, "am2302"},
+	"am2302:humidity_percent": {2, "am2302"},
+	"ds18b20:temperature_c":   {3, "ds18b20"},
+	"hc_sr04:distance_cm":     {4, "hc_sr04"},
+	"hx711_10kg:counts":       {5, "hx711_10kg"},
+	"hx711_5kg:counts":        {6, "hx711_5kg"},
+	"uart:distance_mm":        {7, "uart"},
+	"ads1115:bend_1.volts":    {8, "ads1115"},
+	"ads1115:bend_2.volts":    {9, "ads1115"},
+	"ads1115:rpr_220.volts":   {10, "ads1115"},
 }
 
 type viewRecord struct {
@@ -140,27 +141,13 @@ type viewReader struct {
 
 func (r viewReader) projection(period viewRange) (string, []any) {
 	where, args := period.where(r.current)
+	where += " AND metric_id = ?"
+	args = append(args, r.metric.id)
 	if period.snapshot != nil {
-		where += " AND NOT EXISTS (SELECT 1 FROM history_changes AS changes WHERE changes.device_id = readings.device_id AND changes.source = readings.source AND changes.observed_at = readings.observed_at AND changes.created_revision > ?)"
+		where += " AND NOT EXISTS (SELECT 1 FROM history_changes AS changes WHERE changes.device_id = reading_metrics.device_id AND changes.source = reading_metrics.source AND changes.observed_at = reading_metrics.observed_at AND changes.created_revision > ?)"
 		args = append(args, *period.snapshot)
 	}
-	path := "$." + r.metric.sensor
-	// The JSON paths and limits come exclusively from the metric allowlist.
-	raw := fmt.Sprintf("JSON_EXTRACT(readings, '%s.values.%s')", path, r.metric.key)
-	status := fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(readings, '%s.status'))", path)
-	errText := fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(readings, '%s.error'))", path)
-	numeric := "CAST(JSON_UNQUOTE(raw_value) AS DOUBLE)"
-	valid := fmt.Sprintf("JSON_TYPE(raw_value) IN ('INTEGER','DOUBLE') AND %s BETWEEN %g AND %g", numeric, r.metric.low, r.metric.high)
-	if r.metric.integer {
-		valid += " AND " + numeric + " = TRUNCATE(" + numeric + ",0)"
-	}
-	projection := "SELECT observed_at, " + status + " AS status, " + raw + " AS raw_value, " + errText + " AS error_text FROM readings WHERE " + where
-	values := "SELECT observed_at,status,error_text,CASE WHEN status IN ('ok','uncalibrated') AND " + valid + " THEN " + numeric + " ELSE NULL END AS value FROM (" + projection + ") AS raw_readings"
-	good := "CASE WHEN status = 'uncalibrated' THEN 'uncalibrated' ELSE 'ok' END"
-	if r.metric.uncalibrated {
-		good = "'uncalibrated'"
-	}
-	return "SELECT observed_at,value,CASE WHEN status IS NULL OR status = 'missing' THEN 'missing' WHEN status IN ('not_connected','disconnected') THEN 'not_connected' WHEN status NOT IN ('ok','uncalibrated') THEN 'read_error' WHEN value IS NULL THEN 'missing' ELSE " + good + " END AS state,error_text FROM (" + values + ") AS metric_values", args
+	return "SELECT device_id,source,observed_at,value,state FROM reading_metrics WHERE " + where, args
 }
 
 func scanViewRecord(rows *sql.Rows) (viewRecord, error) {
@@ -180,13 +167,16 @@ func scanViewRecord(rows *sql.Rows) (viewRecord, error) {
 
 func (r viewReader) page(ctx context.Context, state string, page int) ([]viewRecord, error) {
 	projection, args := r.projection(r.period)
-	stmt := "SELECT observed_at,value,state,error_text FROM (" + projection + ") AS metric_readings"
 	if state != "all" {
-		stmt += " WHERE state = ?"
+		projection += " AND state = ?"
 		args = append(args, state)
 	}
-	stmt += " ORDER BY observed_at DESC LIMIT ? OFFSET ?"
+	projection += " ORDER BY observed_at DESC LIMIT ? OFFSET ?"
 	args = append(args, viewPageSize, page*viewPageSize)
+	// Retrieve raw error messages for the selected page only. The graph never
+	// needs the original JSON document or the error text.
+	stmt := "SELECT p.observed_at,p.value,p.state,JSON_UNQUOTE(JSON_EXTRACT(r.readings, ?)) AS error_text FROM (" + projection + ") AS p JOIN readings AS r USING (device_id,source,observed_at) ORDER BY p.observed_at DESC"
+	args = append([]any{"$." + r.metric.sensor + ".error"}, args...)
 	rows, err := r.tx.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err
@@ -279,7 +269,7 @@ func graphStep(first, last *time.Time) int64 {
 
 func (r viewReader) graph(ctx context.Context, period viewRange, step int64) ([]viewBucket, error) {
 	projection, args := r.projection(period)
-	rows, err := r.tx.QueryContext(ctx, projection+" ORDER BY observed_at ASC", args...)
+	rows, err := r.tx.QueryContext(ctx, "SELECT observed_at,value,state,NULL AS error_text FROM ("+projection+") AS metric_readings ORDER BY observed_at ASC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -516,23 +506,27 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ctx := r.Context()
-	tx, err := store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	result, err := server.readHistory(r, func(ctx context.Context) (map[string]any, error) {
+		tx, err := store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		reader := viewReader{tx: tx, current: current, metric: metric, period: viewPeriod, cache: server.historyCache}
+		response, err := reader.response(ctx, query.Get("metric"), state, page, mode, query.Has("since"), since, previousStep, known)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return response, nil
+	})
 	if err != nil {
 		server.storageError(w, "history_view", err)
 		return
 	}
-	defer tx.Rollback()
-	reader := viewReader{tx: tx, current: current, metric: metric, period: viewPeriod, cache: server.historyCache}
-	response, err := reader.response(ctx, query.Get("metric"), state, page, mode, query.Has("since"), since, previousStep, known)
-	if err != nil {
-		server.storageError(w, "history_view", err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		server.storageError(w, "history_view", err)
-		return
-	}
+	response := maps.Clone(result)
 	response["server_time"] = server.Now().UTC()
 	writeJSON(w, http.StatusOK, response)
 }

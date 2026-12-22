@@ -23,6 +23,7 @@ import (
 const sfuBase = "https://rtc.live.cloudflare.com/v1/apps/"
 const channelPrefix = "readings-"
 const signalingTimeout = 45 * time.Second
+const maxConcurrentEstablish = 64
 
 type channelAllocation struct {
 	ID        *uint16 `json:"id"`
@@ -44,16 +45,18 @@ type publication struct {
 
 // Realtime owns the publisher connection and the restricted subscriber signaling API.
 type Realtime struct {
-	base, secret string
-	client       *http.Client
-	newPeer      func() (*webrtc.PeerConnection, error)
-	mu           sync.Mutex
-	publisher    string
-	channels     *publisherChannels
-	pending      map[string]signalingSession
-	shared       *redis.Client
-	updates      chan publication
-	deliveries   deliveryCounters
+	base, secret   string
+	client         *http.Client
+	newPeer        func() (*webrtc.PeerConnection, error)
+	mu             sync.Mutex
+	publisher      string
+	channels       *publisherChannels
+	pending        map[string]signalingSession
+	nextCleanup    time.Time
+	establishSlots chan struct{}
+	shared         *redis.Client
+	updates        chan publication
+	deliveries     deliveryCounters
 }
 
 func NewRealtime(appID, secret string) *Realtime {
@@ -66,8 +69,9 @@ func NewRealtime(appID, secret string) *Realtime {
 				ICEServers: []webrtc.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}},
 			})
 		},
-		pending: make(map[string]signalingSession),
-		updates: make(chan publication, 128),
+		pending:        make(map[string]signalingSession),
+		establishSlots: make(chan struct{}, maxConcurrentEstablish),
+		updates:        make(chan publication, 128),
 	}
 }
 
@@ -375,6 +379,10 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unavailable := func() { signalingJSON(w, 503, map[string]string{"error": "Realtime unavailable"}) }
+	busy := func() {
+		w.Header().Set("Retry-After", "2")
+		signalingJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Realtime connection capacity reached"})
+	}
 	rtc.mu.Lock()
 	publisher, channels := rtc.publisher, rtc.channels
 	rtc.mu.Unlock()
@@ -394,23 +402,51 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			signalingJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
+		// Keep new SFU session creation bounded while already admitted
+		// subscribers can finish their answer and channel operations.
+		select {
+		case rtc.establishSlots <- struct{}{}:
+			defer func() { <-rtc.establishSlots }()
+		default:
+			busy()
+			return
+		}
 		pending.token, pending.source = rand.Text(), readingRoute(device, input.Source)
 		if _, err := rtc.advance(ctx, pending, "", establishing); err != nil {
-			unavailable()
+			if errors.Is(err, errSignalingCapacity) {
+				busy()
+			} else {
+				unavailable()
+			}
 			return
 		}
 		id, offer, err := rtc.establish(ctx)
 		if err != nil {
-			_, _ = rtc.advance(ctx, pending, establishing, "")
+			rtc.releaseSignaling(ctx, pending, establishing)
 			unavailable()
 			return
 		}
 		pending.id = id
 		if _, err := rtc.advance(ctx, pending, establishing, offered); err != nil {
+			rtc.releaseSignaling(ctx, pending, establishing, offered)
 			unavailable()
 			return
 		}
 		signalingJSON(w, 200, map[string]any{"token": pending.token, "sessionDescription": offer})
+	case "/api/v1/realtime/cancel":
+		// The opaque token authorizes cancellation of an unfinished handshake.
+		// A completed channel has already removed its reservation.
+		for _, phase := range []string{offered, answering, answered} {
+			_, err := rtc.advance(ctx, pending, phase, "")
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, errInvalidSession) {
+				unavailable()
+				return
+			}
+		}
+		signalingJSON(w, 200, map[string]bool{"ok": true})
 	case "/api/v1/realtime/answer", "/api/v1/realtime/channel":
 		invalid := func() { signalingJSON(w, 400, map[string]string{"error": "invalid signaling session"}) }
 		from, to := answered, ""
@@ -432,11 +468,12 @@ func (rtc *Realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if to == answering {
 			if err := rtc.answer(ctx, pending.id, input.Description); err != nil {
-				_, _ = rtc.advance(ctx, pending, answering, "")
+				rtc.releaseSignaling(ctx, pending, answering)
 				unavailable()
 				return
 			}
 			if _, err := rtc.advance(ctx, pending, answering, answered); err != nil {
+				rtc.releaseSignaling(ctx, pending, answering, answered)
 				unavailable()
 				return
 			}

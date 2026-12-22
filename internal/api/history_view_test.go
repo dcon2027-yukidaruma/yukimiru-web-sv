@@ -4,9 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,15 +227,85 @@ func historyViewDatabaseContract(t *testing.T) {
 	}
 }
 
+func historyMetricDatabaseContract(t *testing.T) {
+	store, _, device := realStore(t)
+	ctx := t.Context()
+	body := `{"am2302":{"status":"ok","values":{"temperature_c":12.5,"humidity_percent":70}},"ds18b20":{"status":"ok","values":{"temperature_c":-1}},"hc_sr04":{"status":"ok","values":{"distance_cm":25}},"hx711_10kg":{"status":"ok","values":{"counts":100}},"hx711_5kg":{"status":"ok","values":{"counts":101}},"uart":{"status":"ok","values":{"distance_mm":1200}},"ads1115":{"status":"ok","values":{"bend_1":{"volts":1},"bend_2":{"volts":2},"rpr_220":{"volts":3}}}}`
+	if _, err := store.DB.ExecContext(ctx, "INSERT INTO readings (device_id,source,observed_at,readings) VALUES (?,?,?,?)", device, SourceMeasured, testNow, body); err != nil {
+		t.Fatal(err)
+	}
+	values := []float64{12.5, 70, -1, 25, 100, 101, 1200, 1, 2, 3}
+	for name, metric := range viewMetrics {
+		var id int
+		var sensor, state string
+		var value sql.NullFloat64
+		if err := store.DB.QueryRowContext(ctx, "SELECT m.id, m.sensor, r.value, r.state FROM history_metrics m JOIN reading_metrics r ON r.metric_id=m.id WHERE m.name=? AND r.device_id=? AND r.source=? AND r.observed_at=?", name, device, SourceMeasured, testNow).Scan(&id, &sensor, &value, &state); err != nil {
+			t.Fatal(err)
+		}
+		wantState := "ok"
+		if metric.id >= 4 {
+			wantState = "uncalibrated"
+		}
+		if id != metric.id || sensor != metric.sensor || !value.Valid || value.Float64 != values[metric.id-1] || state != wantState {
+			t.Fatalf("invalid metric projection %s: id=%d sensor=%s value=%v state=%s", name, id, sensor, value, state)
+		}
+	}
+	if _, err := store.DB.ExecContext(ctx, "UPDATE readings SET readings='{}' WHERE device_id=? AND source=? AND observed_at=?", device, SourceMeasured, testNow); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM reading_metrics WHERE device_id=? AND value IS NULL AND state='missing'", device).Scan(&count); err != nil || count != len(viewMetrics) {
+		t.Fatalf("missing projections: %d, %v", count, err)
+	}
+	if _, err := store.DB.ExecContext(ctx, "DELETE FROM readings WHERE device_id=?", device); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM reading_metrics WHERE device_id=?", device).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("orphaned projections: %d, %v", count, err)
+	}
+}
+
 func TestIntegrationHistoryView(t *testing.T) {
 	if os.Getenv("YUKIMIRU_TEST_SUITE") != "integration" {
 		t.Skip("run make test-integration")
 	}
 	historyViewDatabaseContract(t)
+	historyMetricDatabaseContract(t)
 }
 func TestE2EHistoryView(t *testing.T) {
 	if os.Getenv("YUKIMIRU_TEST_SUITE") != "e2e" {
 		t.Skip("run make test-e2e")
 	}
 	historyViewDatabaseContract(t)
+	historyMetricDatabaseContract(t)
+}
+
+func TestUnitHistoryViewCoalescesConcurrentRequests(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	handler := apiServer(MariaStore{DB: db}, nil).Handler()
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT revision FROM history_revisions").WillDelayFor(150 * time.Millisecond).WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(1))
+	mock.ExpectQuery("SELECT observed_at FROM readings").WillReturnRows(sqlmock.NewRows([]string{"observed_at"}).AddRow(testNow))
+	mock.ExpectCommit()
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for range 32 {
+		workers.Go(func() {
+			<-start
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/history/view?device_id=roof-01&source=measured&metric=am2302:temperature_c&mode=check", nil))
+			if w.Code != http.StatusOK {
+				t.Errorf("request returned %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
 }

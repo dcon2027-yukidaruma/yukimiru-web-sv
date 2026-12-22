@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 const maxBody = 256 << 10
@@ -48,9 +49,11 @@ type Server struct {
 		http.Handler
 		Publish(Dashboard)
 	}
-	eventsHub    *eventHub
-	relay        *readingRelay
-	historyCache *redis.Client
+	eventsHub      *eventHub
+	relay          *readingRelay
+	historyCache   *redis.Client
+	historyFlights *singleflight.Group
+	historySlots   chan struct{}
 }
 
 func (server Server) Handler() http.Handler {
@@ -64,6 +67,8 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 		server.eventsHub = newEventHub()
 	}
 	server.historyCache = client
+	server.historyFlights = new(singleflight.Group)
+	server.historySlots = make(chan struct{}, maxConcurrentHistory)
 	if client != nil {
 		server.relay = newReadingRelay(client)
 		if server.Mode != ServiceRealtime {
@@ -130,6 +135,7 @@ func (server Server) middleware(next http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 				break
 			}
 		}
