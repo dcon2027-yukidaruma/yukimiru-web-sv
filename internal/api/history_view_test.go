@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,13 +16,14 @@ import (
 )
 
 type viewPayload struct {
-	Revision  string       `json:"revision"`
-	Step      int64        `json:"step"`
-	Anchor    *time.Time   `json:"anchor"`
-	Buckets   []viewBucket `json:"buckets"`
-	Records   []viewRecord `json:"records"`
-	Reset     bool         `json:"reset"`
-	Unchanged bool         `json:"unchanged"`
+	Revision    string       `json:"revision"`
+	Step        int64        `json:"step"`
+	Anchor      *time.Time   `json:"anchor"`
+	Buckets     []viewBucket `json:"buckets"`
+	Records     []viewRecord `json:"records"`
+	RecordDates []time.Time  `json:"record_dates"`
+	Reset       bool         `json:"reset"`
+	Unchanged   bool         `json:"unchanged"`
 }
 
 func readView(t *testing.T, send exchange, path string) viewPayload {
@@ -171,7 +173,14 @@ func historyViewDatabaseContract(t *testing.T) {
 			t.Fatal("late arrival shifted page boundary")
 		}
 	}
-	delta := readView(t, send, fmt.Sprintf("%s&since=%s&step=%d", base, first.Revision, first.Step))
+	known := []string{}
+	for _, record := range first.Records {
+		known = append(known, record.Date.Format(time.RFC3339Nano))
+	}
+	delta := readView(t, send, fmt.Sprintf("%s&since=%s&step=%d&known=%s", base, first.Revision, first.Step, url.QueryEscape(strings.Join(known, ","))))
+	if len(delta.RecordDates) != 25 || len(delta.Records) != 1 || !delta.Records[0].Date.Equal(late) {
+		t.Fatalf("expected only the newly visible reading: %+v", delta)
+	}
 	if delta.Reset || len(delta.Buckets) != 1 || delta.Revision == first.Revision {
 		t.Fatal("late arrival did not produce a bounded patch", delta)
 	}

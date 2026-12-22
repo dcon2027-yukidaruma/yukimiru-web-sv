@@ -190,7 +190,7 @@ Realtimeの計測通知は、DogStatsDの`yukimiru.api.realtime.publications`で
 
 初回は `revision`、`step`（秒）、`anchor`、`latest_at`、`records`、`buckets`、`reset: true` が返ります。最大256個の時間区間に集約し、各区間の全件数・有効件数・状態別件数、先頭・末尾・最小・最大の計測値を返します。欠測を含む区間は接続を切ります。集計値は全件に基づきます。
 
-- `since=<revision>&step=<step>` で同期できます。変更がなければ `unchanged: true`、変更があれば変更区間の置換・削除情報と最新25件を返します。区間幅変更時や変更区間が多いときは `reset: true` で集約結果を置き換えます。
+- `since=<revision>&step=<step>` で同期できます。変更がなければ `unchanged: true`、変更があれば変更区間の置換・削除情報と最新25件を返します。クライアントが取得済みの一覧の日付を `known` にカンマ区切りで送ると、`record_dates` に新しい順序と、`records` に追加・変更された記録だけを返します。区間幅変更時や変更区間が多いときは `reset: true` で集約結果を置き換えます。
 - `mode=page&page=N&anchor=<anchor>&snapshot=<revision>` では一覧だけを取得します。閲覧開始後に追加された計測（遅延到着を含む）を除外できます。
 - `mode=check` はページ移動中の新着判定用で、リビジョンと最新の計測日時を返します。
 

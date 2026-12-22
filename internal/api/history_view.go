@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -203,6 +204,45 @@ func (r viewReader) page(ctx context.Context, state string, page int) ([]viewRec
 }
 
 func bucketStart(at time.Time, step int64) int64 { return at.Unix() / step * step }
+
+// A page delta sends the new order and only records the client has not
+// already received at the requested revision.
+func (r viewReader) pageChanges(ctx context.Context, records []viewRecord, since uint64, known map[time.Time]bool) ([]time.Time, []viewRecord, error) {
+	dates := make([]time.Time, 0, len(records))
+	args := []any{r.current.device, r.current.source, since}
+	for _, record := range records {
+		dates = append(dates, record.Date)
+		if known[record.Date] {
+			args = append(args, record.Date)
+		}
+	}
+	changed := map[time.Time]bool{}
+	if len(args) > 3 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)-3), ",")
+		rows, err := r.tx.QueryContext(ctx, "SELECT observed_at FROM history_changes WHERE device_id = ? AND source = ? AND revision > ? AND observed_at IN ("+placeholders+")", args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var at time.Time
+			if err := rows.Scan(&at); err != nil {
+				return nil, nil, err
+			}
+			changed[at.UTC()] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+	updates := []viewRecord{}
+	for _, record := range records {
+		if !known[record.Date] || changed[record.Date] {
+			updates = append(updates, record)
+		}
+	}
+	return dates, updates, nil
+}
 
 func (r viewReader) boundary(ctx context.Context, period viewRange, direction string) (*time.Time, error) {
 	where, args := period.where(r.current)
@@ -453,6 +493,29 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var known map[time.Time]bool
+	if query.Has("known") {
+		known = map[time.Time]bool{}
+		if mode != "" || !query.Has("since") {
+			fail(w, http.StatusBadRequest, "invalid history page keys")
+			return
+		}
+		if raw := query.Get("known"); raw != "" {
+			keys := strings.Split(raw, ",")
+			if len(keys) > viewPageSize {
+				fail(w, http.StatusBadRequest, "invalid history page keys")
+				return
+			}
+			for _, key := range keys {
+				at, parseErr := time.Parse(time.RFC3339Nano, key)
+				if parseErr != nil || known[at.UTC()] {
+					fail(w, http.StatusBadRequest, "invalid history page keys")
+					return
+				}
+				known[at.UTC()] = true
+			}
+		}
+	}
 	ctx := r.Context()
 	tx, err := store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -461,7 +524,7 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	reader := viewReader{tx: tx, current: current, metric: metric, period: viewPeriod, cache: server.historyCache}
-	response, err := reader.response(ctx, query.Get("metric"), state, page, mode, query.Has("since"), since, previousStep)
+	response, err := reader.response(ctx, query.Get("metric"), state, page, mode, query.Has("since"), since, previousStep, known)
 	if err != nil {
 		server.storageError(w, "history_view", err)
 		return
@@ -474,7 +537,7 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (r viewReader) response(ctx context.Context, metric, state string, page int, mode string, hasSince bool, since uint64, previousStep int64) (map[string]any, error) {
+func (r viewReader) response(ctx context.Context, metric, state string, page int, mode string, hasSince bool, since uint64, previousStep int64, known map[time.Time]bool) (map[string]any, error) {
 	var revision uint64
 	err := r.tx.QueryRowContext(ctx, "SELECT revision FROM history_revisions WHERE device_id = ? AND source = ?", r.current.device, r.current.source).Scan(&revision)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -500,6 +563,14 @@ func (r viewReader) response(ctx context.Context, metric, state string, page int
 		return nil, err
 	}
 	result["records"] = records
+	if hasSince && since < revision && known != nil {
+		dates, updates, err := r.pageChanges(ctx, records, since, known)
+		if err != nil {
+			return nil, err
+		}
+		result["record_dates"] = dates
+		result["records"] = updates
+	}
 	result["page"] = page
 	if mode == "page" {
 		return result, nil
