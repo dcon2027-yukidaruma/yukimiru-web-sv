@@ -163,6 +163,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /proc:/host/proc:ro
       - /sys/fs/cgroup:/host/sys/fs/cgroup:ro
+      - ./datadog/http_check.d:/etc/datadog-agent/conf.d/http_check.d:ro
     networks: [edge]
 networks:
   edge:

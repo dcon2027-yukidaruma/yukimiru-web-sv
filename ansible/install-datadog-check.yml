@@ -1,0 +1,17 @@
+---
+- name: Create the Datadog HTTP check directory
+  ansible.builtin.file:
+    path: "{{ deploy_directory }}/datadog/http_check.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the API HTTP and TLS monitoring configuration
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../deploy/datadog/http_check.d/conf.yaml"
+    dest: "{{ deploy_directory }}/datadog/http_check.d/conf.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  register: datadog_http_check

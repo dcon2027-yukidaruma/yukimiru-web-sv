@@ -143,6 +143,16 @@
             chdir: "{{ deploy_directory }}"
           changed_when: true
 
+        - name: Reload Datadog when the HTTP checks change
+          ansible.builtin.command:
+            argv: "{{ compose_command + ['restart', 'datadog'] }}"
+            chdir: "{{ deploy_directory }}"
+          when:
+            - dd_api_key | default('') | length > 0
+            - datadog_http_check is defined
+            - datadog_http_check.changed
+          changed_when: true
+
         - name: Restart Traefik when static configuration has changed
           ansible.builtin.command:
             argv: "{{ compose_command + ['restart', 'traefik'] }}"
