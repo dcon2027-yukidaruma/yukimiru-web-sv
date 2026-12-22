@@ -417,6 +417,31 @@ func (reader historyReader) response(ctx context.Context, query historyQuery) (m
 	return response, nil
 }
 
+// Leave six of the API's ten SQL connections available for ingestion, current
+// readings and health checks. A notification can make many viewers request the
+// same history together, so share identical queries before borrowing a slot.
+const maxConcurrentHistory = 4
+
+func (server Server) readHistory(r *http.Request, read func(context.Context) (map[string]any, error)) (map[string]any, error) {
+	key := r.URL.Path + "?" + r.URL.Query().Encode()
+	result, err, _ := server.historyFlights.Do(key, func() (any, error) {
+		// A browser navigating away cannot cancel the query shared by others.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		select {
+		case server.historySlots <- struct{}{}:
+			defer func() { <-server.historySlots }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return read(ctx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(map[string]any), nil
+}
+
 func (server Server) history(w http.ResponseWriter, r *http.Request) {
 	store, ok := server.Store.(MariaStore)
 	if !ok {
@@ -439,8 +464,10 @@ func (server Server) history(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	reader := newHistoryReader(r.Context(), store, server.historyCache, current)
-	response, err := reader.response(r.Context(), query)
+	response, err := server.readHistory(r, func(ctx context.Context) (map[string]any, error) {
+		reader := newHistoryReader(ctx, store, server.historyCache, current)
+		return reader.response(ctx, query)
+	})
 	if err != nil {
 		server.storageError(w, "history", err)
 		return

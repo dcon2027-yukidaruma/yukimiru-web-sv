@@ -91,3 +91,67 @@ CIの `scripts/test-mariadb-upgrade.sh` では、実際のマイグレーショ�
 - [Atlasのバージョン付きマイグレーション](https://atlasgo.io/versioned/apply)
 - [Atlasのマイグレーションディレクトリの整合性](https://atlasgo.io/concepts/migration-directory-integrity)
 - [GitHub APIの組織メンバーの確認](https://docs.github.com/en/rest/orgs/members)
+
+## 履歴検索用のデータモデル
+
+計測レコードの識別子は `(device_id, source, observed_at)` です。実測とシミュレーションの時系列を独立して扱い、同じ計測時刻の再送は既存の一意制約で判定します。センサーの元データは `readings` に保存し、取得理由やエラーを含む従来のAPIとバックアップに利用します。
+
+```mermaid
+erDiagram
+  readings ||--o{ reading_metrics : projects
+  history_metrics ||--o{ reading_metrics : defines
+  readings {
+    varchar device_id PK
+    varchar source PK
+    datetime observed_at PK
+    json readings
+  }
+  history_metrics {
+    tinyint id PK
+    varchar name UK
+    varchar sensor
+    varchar value_path
+    double min_value
+    double max_value
+    boolean integer_only
+    boolean uncalibrated
+  }
+  reading_metrics {
+    varchar device_id PK,FK
+    varchar source PK,FK
+    tinyint metric_id PK,FK
+    datetime observed_at PK,FK
+    double value
+    enum state
+  }
+```
+
+- `history_metrics` は項目の定義を管理し、項目名・有効範囲などの変更点を一箇所にまとめます。履歴用の項目IDは固定です。
+- `reading_metrics` は1行に1項目の数値と状態を保存します。欠測も1行として残すため、グラフの有効件数と欠測件数を正しく計算できます。
+- 主キーの列順は機器・データ種別・項目・時刻です。期間検索と時刻順の取得に使います。状態で絞り込む一覧には同じ接頭列に状態を加えた複合インデックスを使用します。
+- 外部キーとチェック制約で元の計測と状態・数値の整合性を保証します。挿入・更新トリガーと削除時のカスケードは元データ変更と同一トランザクションで実行されます。Atlasの追加マイグレーションは既存の全計測を変換します。
+- 元のJSONは保存形式として維持します。検索用投影は再構築可能な冗長データであり、1計測あたり10行と追加インデックスに相当する書き込み・容量の増加があります。グラフは数値と状態の狭い時系列を読み取り、エラーメッセージのJSON抽出は一覧の25件に限定します。
+- Go APIは履歴リクエストの同時実行を4件までに抑え、同じクエリの同時実行を共有します。SQL接続プールの残りを最新計測・書き込み・ヘルスチェックに利用できます。
+
+設計では、[達人に学ぶDB設計のまとめ（Qiita）](https://qiita.com/Morinikiz/items/e4a0c2b973628c0be9e8) と [技術書の備忘録（Zenn）](https://zenn.dev/yuta0824/articles/61de26ebdc0e6c) の正規化、制約、クエリに合わせた索引設計、性能と冗長性のトレードオフを参考にしました。
+
+### エミュレーターによる履歴性能比較
+
+本番に接続しない独立したMariaDB、Redis、Go APIを用意してください。`rpi-emulator simulate --preset <preset> --json` で `normal`、`miswired`、`disconnected`、`bad-data` のJSONを同じディレクトリへ生成します。
+
+```sh
+python3 scripts/benchmark-history.py seed --fixtures /path/to/fixtures --rows 60000 | mariadb -u yukimiru -p yukimiru
+python3 scripts/benchmark-history.py run --requests 1 --concurrency 1
+python3 scripts/benchmark-history.py run --requests 64 --concurrency 32
+python3 scripts/benchmark-history.py run --requests 16 --concurrency 8 --distinct
+```
+
+改善前後で同一のデータを使い、各試験前に専用の試験用Redisのキャッシュを空にしてください。スクリプトは応答時間、成功件数と時刻フィールドを除く応答のハッシュを返します。2026年12月22日にMariaDB 13.1（CPU 1コアの上限、メモリ768 MiB）と2 vCPUのQA環境で測定した結果です。
+
+| シナリオ（6万件） | 改善前 p95 | 改善後 p95 |
+| --- | ---: | ---: |
+| 冷キャッシュ・単独 | 1,447.72 ms | 42.13 ms |
+| 同じ履歴64回・32並列 | 14,772.45 ms | 85.03 ms |
+| 異なる期間・状態16回・8並列 | 21,115.56 ms | 248.14 ms |
+
+全リクエストが成功し、各シナリオで改善前後のレスポンスのハッシュが一致しました。60,000件の元データを600,000件の投影へ変換するAtlasマイグレーションは同環境で約23秒でした。InnoDBの領域割り当ては元データ約42 MiBに対して検索用テーブルと索引が約100 MiB増加しました。試験数・環境に依存するため、これらの値は本番の処理能力の保証値ではありません。

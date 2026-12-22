@@ -69,10 +69,13 @@ Realtime SFUの設定時は、WebRTC DataChannelで受信した計測結果を�
 | `/api/v1/realtime/session` | `source`、`device_id`（省略時は`roof-01`） | `token`、`sessionDescription`（offer） |
 | `/api/v1/realtime/answer` | `token`、`sessionDescription`（answer） | `ok` |
 | `/api/v1/realtime/channel` | `token`（WebRTC接続確立後） | `channelId`、`channelName` |
+| `/api/v1/realtime/cancel` | `token`（接続中止時） | `ok` |
 
 シグナリングの有効期間は`session`の受付から45秒間です。`answer`と`channel`は順番に1回ずつ実行します。順序違い、期限切れ、重複使用は400を返します。処理中に接続先が停止した場合は、新しい`session`から再接続できます。
 
-独立したリアルタイム配信サービス1台では既定の`REALTIME_SIGNALING_STORE=memory`を使用します。配信サービス自体を複数台へ振り分けるときは全配信サービスで`REALTIME_SIGNALING_STORE=redis`（Ansibleの`realtime_signaling_store`）、同じSFUアプリと同じRedisデータベース（`REDIS_URL`）を指定します。Redisには購読側セッションID、購読対象、進行状態を保存し、アプリ当たり同時に256件まで受け付けます。`channel`を処理するAPIの公開側接続に紐づくため、接続先を固定する必要はありません。共有状態を読み書きできない場合は503を返し、ブラウザーはSSEや定期取得を利用しながら再接続します。
+独立したリアルタイム配信サービス1台では既定の`REALTIME_SIGNALING_STORE=memory`を使用します。配信サービス自体を複数台へ振り分けるときは全配信サービスで`REALTIME_SIGNALING_STORE=redis`（Ansibleの`realtime_signaling_store`）、同じSFUアプリと同じRedisデータベース（`REDIS_URL`）を指定します。Redisには購読側セッションID、購読対象、進行状態を保存し、アプリ当たり最大1,024件の接続待ちを受け付けます。メモリ方式でも配信サービス1台当たりの上限は1,024件です。`channel`を処理するAPIの公開側接続に紐づくため、接続先を固定する必要はありません。共有状態を読み書きできない場合は503を返し、ブラウザーはSSEや定期取得を利用しながら再接続します。
+
+SFUへの新規セッション確立は各配信サービスで64件まで並行実行します。接続待ちや確立処理の上限を超えた場合は `429 Too Many Requests` と `Retry-After: 2` を返し、受付済みの接続は確立処理を継続できます。画面は最初の接続を最大5秒分散し、混雑・障害時は指数バックオフにランダムな待ち時間を加えて再試行します。待機中もSSEまたは定期取得により計測値を更新します。接続確立前に画面を閉じたりICE接続に失敗したりした場合、`cancel`で発行済みの予約を解放できます。キャンセル済み・期限切れのトークンの再キャンセルは200を返します。模擬SFUでは同時に未確立の1,000件を保持する試験で旧実装の256件から1,000件へ改善しました。
 
 移行時はAPIを先に更新します。従来の画面が`{"source":"measured"}`だけを送る場合も、`roof-01`の実測を引き続き`readings-measured`で受信できます。デモの`readings-simulation`も同様です。別の機器を表示する画面は接続・再接続のたびに、例えば`{"source":"measured","device_id":"roof-02"}`を`session`に送り、`channel`が返す`channelName`と`channelId`でDataChannelを作成します。機器IDの形式は計測送信時と同じです。
 

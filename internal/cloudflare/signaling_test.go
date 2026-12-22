@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,7 +147,10 @@ func TestSignalingCapacity(t *testing.T) {
 			for range maxPending {
 				startSignaling(t, a)
 			}
-			expectSignal(t, b, "session", `{"source":"measured"}`, 503)
+			busy := signalRequest(b, "session", `{"source":"measured"}`)
+			if busy.Code != 429 || busy.Header().Get("Retry-After") != "2" {
+				t.Fatalf("unexpected capacity response: %d %s", busy.Code, busy.Body.String())
+			}
 			if shared {
 				store.FastForward(signalingTimeout)
 			} else {
@@ -202,4 +206,66 @@ func TestSharedSignalingExpiresDuringAnswer(t *testing.T) {
 	})
 	expectSignal(t, rtc, "answer", answer, 503)
 	expectSignal(t, rtc, "channel", channel, 400)
+}
+
+func TestSignalingPendingBurst(t *testing.T) {
+	const viewers = 1000
+	rtc := signalingNode(t, nil, "burst")
+	accepted := 0
+	tokens := make([]string, 0, viewers)
+	for range viewers {
+		w := signalRequest(rtc, "session", `{"source":"measured"}`)
+		if w.Code != http.StatusOK {
+			continue
+		}
+		var body struct{ Token string }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		accepted++
+		tokens = append(tokens, body.Token)
+	}
+	t.Logf("emulated SFU: %d of %d overlapping offers admitted", accepted, viewers)
+	if accepted != viewers {
+		t.Fatalf("admitted %d of %d viewers", accepted, viewers)
+	}
+	for _, token := range tokens {
+		body := fmt.Sprintf(`{"token":%q}`, token)
+		expectSignal(t, rtc, "cancel", body, 200)
+	}
+	if len(rtc.pending) != 0 {
+		t.Fatal("canceled offers retained reservations")
+	}
+}
+
+func TestSignalingEstablishAdmission(t *testing.T) {
+	rtc := signalingNode(t, nil, "burst")
+	started := make(chan struct{}, maxConcurrentEstablish)
+	release := make(chan struct{})
+	original := rtc.client.Transport
+	rtc.client.Transport = fakeSFU(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/sessions/new") {
+			started <- struct{}{}
+			<-release
+		}
+		return original.RoundTrip(r)
+	})
+	var workers sync.WaitGroup
+	for range maxConcurrentEstablish {
+		workers.Go(func() {
+			if w := signalRequest(rtc, "session", `{"source":"measured"}`); w.Code != 200 {
+				t.Errorf("admitted session failed: %d", w.Code)
+			}
+		})
+	}
+	for range maxConcurrentEstablish {
+		<-started
+	}
+	busy := signalRequest(rtc, "session", `{"source":"measured"}`)
+	if busy.Code != 429 || busy.Header().Get("Retry-After") == "" {
+		t.Errorf("overloaded establishment returned %d", busy.Code)
+	}
+	close(release)
+	workers.Wait()
+	startSignaling(t, rtc)
 }
