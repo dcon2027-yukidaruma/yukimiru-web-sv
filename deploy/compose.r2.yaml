@@ -4,9 +4,9 @@ services:
     profiles: [migration]
   redis:
     profiles: [cache]
-  api: &r2_api
+  api:
     depends_on: !reset {}
-    environment:
+    environment: &r2_environment
       READINGS_BACKEND: "${READINGS_BACKEND:-r2}"
       R2_ENDPOINT: "${R2_ENDPOINT:?R2_ENDPOINT required}"
       R2_BUCKET: "${R2_BUCKET:?R2_BUCKET required}"
@@ -16,4 +16,5 @@ services:
       REDIS_URL: ""
       REALTIME_SIGNALING_STORE: memory
   api-green:
-    <<: *r2_api
+    depends_on: !reset {}
+    environment: *r2_environment
