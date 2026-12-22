@@ -3,10 +3,10 @@ module github.com/dcon2027-yukidaruma/yukimiru-web-sv
 go 1.26.0
 
 require (
-	github.com/DataDog/datadog-go/v5 v5.9.0
+	github.com/DataDog/datadog-go/v5 v5.9.1
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/aws/aws-sdk-go-v2 v1.51.1
-	github.com/aws/aws-sdk-go-v2/credentials v1.20.17
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/smithy-go v1.31.2
 	github.com/getsentry/sentry-go v0.50.1

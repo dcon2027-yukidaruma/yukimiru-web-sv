@@ -18,7 +18,7 @@ services:
       - mariadb:/var/lib/mysql
     networks: [data]
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD required}"
@@ -98,7 +98,7 @@ services:
         condition: service_healthy
     networks: [edge]
   cloudflared:
-    image: cloudflare/cloudflared:2026.11.0
+    image: cloudflare/cloudflared:2026.12.2
     restart: unless-stopped
     profiles: [tunnel]
     environment:
