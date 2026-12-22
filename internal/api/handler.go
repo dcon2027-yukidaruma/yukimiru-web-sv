@@ -54,6 +54,7 @@ type Server struct {
 	historyCache     *redis.Client
 	historyFlights   *singleflight.Group
 	dashboardFlights *singleflight.Group
+	dashboardCache   *dashboardCache
 	historySlots     chan struct{}
 }
 
@@ -70,6 +71,7 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 	server.historyCache = client
 	server.historyFlights = new(singleflight.Group)
 	server.dashboardFlights = new(singleflight.Group)
+	server.dashboardCache = newDashboardCache()
 	server.historySlots = make(chan struct{}, maxConcurrentHistory)
 	if client != nil {
 		server.relay = newReadingRelay(client)
@@ -240,6 +242,7 @@ func (server Server) ingest(w http.ResponseWriter, r *http.Request) {
 		server.storageError(w, "save", err)
 		return
 	}
+	server.dashboardCache.invalidate(selection{sample.DeviceID, sample.Source})
 	server.deliverReading(sample)
 	if server.relay != nil {
 		server.relay.enqueue(sample)
@@ -282,24 +285,46 @@ func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		dashboard.Candidates = cachedCandidates(ctx, server.Cache, dashboard, now)
 		return dashboard, nil
 	}
-	var dashboard Dashboard
-	var err error
 	if latestOnly {
-		// Edge refreshes and older direct clients may request the same latest
-		// reading together. Share the SQL/Redis work without caching across writes.
+		cacheEnabled := r.URL.Query().Get("cache") == "1"
 		key := current.device + ":" + current.source
-		var result any
-		result, err, _ = server.dashboardFlights.Do(key, func() (any, error) {
+		if cacheEnabled {
+			key += ":cached"
+		}
+		result, err, _ := server.dashboardFlights.Do(key, func() (any, error) {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			defer cancel()
-			return read(ctx)
+			var generation uint64
+			if cacheEnabled {
+				body, version := server.dashboardCache.get(current)
+				if body != nil {
+					return body, nil
+				}
+				generation = version
+			}
+			dashboard, err := read(ctx)
+			if err != nil {
+				return nil, err
+			}
+			body, err := json.Marshal(dashboard)
+			if err == nil && cacheEnabled {
+				server.dashboardCache.put(current, generation, body)
+			}
+			return body, err
 		})
-		if err == nil {
-			dashboard = result.(Dashboard)
+		if err != nil {
+			server.storageError(w, "history", err)
+			return
 		}
-	} else {
-		dashboard, err = read(r.Context())
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write(result.([]byte)); err != nil {
+			slog.Error("write response", "error", err)
+		}
+		return
 	}
+	dashboard, err := read(r.Context())
 	if err != nil {
 		server.storageError(w, "history", err)
 		return

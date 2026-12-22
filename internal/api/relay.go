@@ -64,14 +64,20 @@ func (server Server) deliverReading(sample Sample) {
 	if server.relay != nil && !server.relay.remember(sample) {
 		return
 	}
+	current := selection{device: sample.DeviceID, source: sample.Source}
 	if server.eventsHub != nil {
-		server.eventsHub.notify(selection{device: sample.DeviceID, source: sample.Source})
+		server.eventsHub.notify(current)
 	}
-	if server.Realtime != nil {
+	if server.eventsHub != nil || server.Realtime != nil {
 		now := server.Now()
 		update := buildDashboard(sample.DeviceID, sample.Source, []Sample{sample}, now)
 		update.Candidates = candidates(update, now)
-		server.Realtime.Publish(update)
+		if server.eventsHub != nil {
+			server.eventsHub.publish(current, update)
+		}
+		if server.Realtime != nil {
+			server.Realtime.Publish(update)
+		}
 	}
 }
 

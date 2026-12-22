@@ -55,3 +55,19 @@ func TestUnitDashboardLatestBurst(t *testing.T) {
 		t.Fatal("a completed flight or another selection was reused")
 	}
 }
+
+func TestUnitDashboardMicrocache(t *testing.T) {
+	store := &burstStore{}
+	handler := apiServer(store, nil).Handler()
+	path := "/api/v1/dashboard?source=measured&device_id=roof-01&history=0&cache=1"
+	for range 10 {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != 200 {
+			t.Fatalf("dashboard returned %d", response.Code)
+		}
+	}
+	if store.calls.Load() != 1 {
+		t.Fatalf("cached wave used %d store reads", store.calls.Load())
+	}
+}

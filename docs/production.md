@@ -174,6 +174,13 @@ sudo sh -c 'cd /opt/yukimiru && /usr/local/sbin/yukimiru-api-slot active'
 
 配信サービス自体を意図的に更新する場合は、Ansible実行時に`-e realtime_image=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv@sha256:IMAGE_DIGEST`を別途指定します。配信サービス自身の再作成中はSSEやWebRTCが再接続する可能性があります。Redis通知には互換性を維持し、通知形式の変更は配信側で新旧形式を受け取れるようにしてからAPIを更新してください。
 
+無料プラン向けのライブ配信は、`GET /api/v1/events?device_id=roof-01&source=measured&format=snapshot` を使用します。Redisで受信した計測値をゲートウェイでJSONに一度変換して全接続へ配信し、更新時にダッシュボードを取り直す必要を減らします。既存のSSE通知形式とRealtimeシグナリングも利用可能です。最大16,384接続（全ソース合計）を受け付け、未送信フレームは各接続1件まで保持します。新フロントを配信する前にゲートウェイの固定イメージを更新してください。
+
+ダッシュボードの `history=0&cache=1` は最新値の読み取りとJSONを1秒間共有します。キャッシュは128キーに制限し、同じAPIで新規計測を受け取ると対象キーを無効化します。`cache=1` を指定しない取得は処理中の同一リクエストだけを共有します。
+
+QA VM上の再現コマンドは `GOMAXPROCS=2 YUKIMIRU_TEST_VIEWERS=10000 YUKIMIRU_TEST_READINGS=/tmp/readings.json go test ./internal/api -run '^TestUnitSnapshotStreamLoad$' -v -count=1` です。ラズパイエミュレーター生成JSONを指定できます。2026-12-22のLinux・2 vCPUテストでは10,000 SSE接続を維持し、旧通知後のダッシュボード再取得10,000件に12.09秒（偽ストレージ読み取り79件）、新方式は再取得0件、全員への計測値配信0.208秒でした。テストプロセスの最大RSSは約940 MiB（接続生成器も同一プロセス）でした。本番のTraefik/TLS、実DB、インターネット帯域を含まないため、本番容量の保証値ではありません。
+
+
 ### GitHubからの即時デプロイ、Atlasの計画・適用
 
 VMへ直接アクセスできる環境では、GitHub Actionsからも本番操作を実行できます。Ansibleの`deploy_ci_public_key`へCI専用のed25519公開鍵を渡すと、ユーザー`yukimiru-deploy`を作成します。この鍵で接続すると、Tailscaleネットワークからの`plan`、`apply`、`deploy`のいずれかとGHCRイメージのダイジェストだけを指定できます。
