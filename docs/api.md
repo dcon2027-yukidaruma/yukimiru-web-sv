@@ -183,3 +183,15 @@ Datadog Agentを`DD_AGENT_HOST`で設定すると、DogStatsD経由でHTTPのリ
 Realtimeの計測通知は、DogStatsDの`yukimiru.api.realtime.publications`で10秒ごとに件数を送信します。`result:sent`はDataChannelへの送信成功で、ブラウザーの受信は保証しません。送信エラーは`result:failed`、`reason:send_error`で確認できます。ハートビートは集計せず、機器IDや計測内容はタグに含めません。
 
 即時配信の見送りは`result:skipped`に絞り、`reason`別に集計します。`not_connected`は公開側の未接続、`no_channel`は配信先チャンネルなし、`queue_full`はキュー満杯、`stale_queue`は再接続時の古い通知の破棄、`backpressure`は送信バッファが1MiBを超えた場合です。
+
+### 履歴画面用 API
+
+`GET /api/v1/history/view` は MariaDB の履歴から、指定した計測項目のグラフと25件単位の一覧を返します。`device_id`、`source`、`metric`（例 `am2302:temperature_c`）、`start`・`end`（JSTの日付）、`state`（省略時 `all`）、0始まりの `page` を指定できます。
+
+初回は `revision`、`step`（秒）、`anchor`、`latest_at`、`records`、`buckets`、`reset: true` が返ります。最大256個の時間区間に集約し、各区間の全件数・有効件数・状態別件数、先頭・末尾・最小・最大の計測値を返します。欠測を含む区間は接続を切ります。集計値は全件に基づきます。
+
+- `since=<revision>&step=<step>` で同期できます。変更がなければ `unchanged: true`、変更があれば変更区間の置換・削除情報と最新25件を返します。区間幅変更時や変更区間が多いときは `reset: true` で集約結果を置き換えます。
+- `mode=page&page=N&anchor=<anchor>&snapshot=<revision>` では一覧だけを取得します。閲覧開始後に追加された計測（遅延到着を含む）を除外できます。
+- `mode=check` はページ移動中の新着判定用で、リビジョンと最新の計測日時を返します。
+
+既存の `GET /api/v1/history` は引き続き利用できます。
