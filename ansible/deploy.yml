@@ -82,6 +82,47 @@
         - "{{ deploy_directory }}/traefik"
         - "{{ deploy_directory }}/migrations"
 
+    - name: Install the Atlas compatibility image build context
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/atlas/"
+        dest: "{{ deploy_directory }}/atlas/"
+        owner: root
+        group: root
+        mode: "0644"
+        directory_mode: "0700"
+
+    - name: Build and verify Atlas before touching the database
+      ansible.builtin.command:
+        argv: [docker, build, --tag, 'yukimiru-atlas:local', '{{ deploy_directory }}/atlas']
+      changed_when: true
+
+    - name: Check Atlas on the production CPU
+      ansible.builtin.command:
+        argv: [docker, run, --rm, 'yukimiru-atlas:local', version]
+      changed_when: false
+
+    - name: Install MariaDB engine upgrade preparation command
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deploy/yukimiru-prepare-mariadb-upgrade"
+        dest: /usr/local/sbin/yukimiru-prepare-mariadb-upgrade
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Protect existing MariaDB data before replacing Compose
+      ansible.builtin.command:
+        argv:
+          - flock
+          - '-w'
+          - '120'
+          - /run/lock/yukimiru-release.lock
+          - /usr/local/sbin/yukimiru-prepare-mariadb-upgrade
+          - "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../deploy/compose.yaml') | from_yaml).services.mariadb.image }}"
+          - "{{ operation }}"
+        chdir: "{{ deploy_directory }}"
+      register: mariadb_upgrade_backup
+      changed_when: "'Verified pre-upgrade MariaDB backup' in mariadb_upgrade_backup.stdout"
+
     - name: Install Compose files
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../deploy/{{ item }}"
@@ -92,6 +133,35 @@
       loop:
         - compose.yaml
         - compose.direct.yaml
+
+    - name: Start the upgraded database before preparing application configuration
+      ansible.builtin.command:
+        argv: [docker, compose, --env-file, .env, -f, compose.yaml, up, -d, --wait, --wait-timeout, '300', mariadb]
+        chdir: "{{ deploy_directory }}"
+      when: mariadb_upgrade_backup.changed
+
+    - name: Verify the MariaDB system tables were upgraded
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - .env
+          - -f
+          - compose.yaml
+          - exec
+          - -T
+          - mariadb
+          - sh
+          - -ec
+          - >-
+            version=$(MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb --user=root -Nse 'SELECT VERSION()');
+            expected=$(printf '%s' "$version" | cut -d. -f1-2);
+            completed=$(cut -d. -f1-2 /var/lib/mysql/mariadb_upgrade_info);
+            test "$expected" = "$completed"
+        chdir: "{{ deploy_directory }}"
+      changed_when: false
+      when: mariadb_upgrade_backup.changed
 
     - name: Install versioned migrations
       ansible.builtin.copy:
