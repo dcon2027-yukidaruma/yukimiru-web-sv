@@ -33,7 +33,7 @@ services:
       retries: 20
     networks: [data]
   atlas:
-    image: arigaio/atlas:1.4.4@sha256:8c75685fc2fc7b8ad838fc1022d56353fdc19bd4a8bc4a459447694c1c7f0fe3
+    image: arigaio/atlas:1.4.6@sha256:cf798820ef5a34f0a8d2166a76ce8d6abba676086d39026e9e370c89739e205e
     profiles: [migration]
     command: ["migrate", "apply", "--dir", "file:///migrations", "--url", "maria://yukimiru:${DB_PASSWORD:?DB_PASSWORD required}@mariadb:3306/yukimiru"]
     volumes:
