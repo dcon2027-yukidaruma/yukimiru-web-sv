@@ -29,6 +29,18 @@ func (d *deliveryCounters) flush(sink countSink) {
 	emit(&d.backpressure, "result:skipped", "reason:backpressure")
 }
 
+type signalingCounters struct {
+	offered, completed, busy, unavailable atomic.Int64
+}
+
+func (s *signalingCounters) flush(sink countSink) {
+	for name, counter := range map[string]*atomic.Int64{"offered": &s.offered, "completed": &s.completed, "busy": &s.busy, "unavailable": &s.unavailable} {
+		if n := counter.Swap(0); n > 0 && sink.Count("realtime.signaling", n, []string{"result:" + name}, 1) != nil {
+			counter.Add(n)
+		}
+	}
+}
+
 // StartDeliveryMetrics keeps metric I/O off both the ingest and publication paths.
 // Call the returned function before closing the sink to flush remaining counts.
 func (rtc *Realtime) StartDeliveryMetrics(sink countSink) func() {
@@ -41,8 +53,10 @@ func (rtc *Realtime) StartDeliveryMetrics(sink countSink) func() {
 			select {
 			case <-ticker.C:
 				rtc.deliveries.flush(sink)
+				rtc.signaling.flush(sink)
 			case <-stop:
 				rtc.deliveries.flush(sink)
+				rtc.signaling.flush(sink)
 				return
 			}
 		}

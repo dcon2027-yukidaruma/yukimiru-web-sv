@@ -1,6 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -44,14 +47,15 @@ type Candidate struct {
 }
 
 type Dashboard struct {
-	ServerTime   time.Time         `json:"server_time"`
-	DeviceID     string            `json:"device_id"`
-	Source       string            `json:"source"`
-	Latest       *Sample           `json:"latest"`
-	History      []Sample          `json:"history"`
-	Stale        bool              `json:"stale"`
-	SensorStates map[string]string `json:"sensor_states"`
-	Candidates   []Candidate       `json:"candidates"`
+	ServerTime        time.Time         `json:"server_time"`
+	DeviceID          string            `json:"device_id"`
+	Source            string            `json:"source"`
+	Latest            *Sample           `json:"latest"`
+	History           []Sample          `json:"history"`
+	Stale             bool              `json:"stale"`
+	SensorStates      map[string]string `json:"sensor_states"`
+	Candidates        []Candidate       `json:"candidates"`
+	CandidateRevision string            `json:"candidate_revision,omitempty"`
 }
 
 func (sample Sample) Stale(now time.Time) bool {
@@ -226,4 +230,11 @@ func candidates(dashboard Dashboard, now time.Time) []Candidate {
 		result = append(result, item)
 	}
 	return result
+}
+
+// CandidateRevision identifies the slowly changing metadata independently of readings.
+func CandidateRevision(candidates []Candidate) string {
+	body, _ := json.Marshal(candidates)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:8])
 }

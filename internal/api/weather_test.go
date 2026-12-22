@@ -324,3 +324,43 @@ func TestUnitWeatherFetchFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestUnitWeatherRefreshDoesNotBlockCachedVisitors(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 2 {
+			close(started)
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(weatherFixture(testNow))
+	}))
+	defer provider.Close()
+	service := NewWeatherService()
+	service.endpoint = provider.URL
+	first := service.get(t.Context(), testNow)
+	if first.Status != "fresh" {
+		t.Fatal(first.Status)
+	}
+	now := testNow.Add(weatherFreshFor)
+	refreshed := make(chan WeatherForecast, 1)
+	go func() { refreshed <- service.get(t.Context(), now) }()
+	<-started
+	cached := make(chan WeatherForecast, 1)
+	go func() { cached <- service.get(t.Context(), now) }()
+	select {
+	case result := <-cached:
+		if result.Status != "stale" || !result.FetchedAt.Equal(*first.FetchedAt) {
+			close(release)
+			t.Fatalf("expected usable stale forecast: %+v", result)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("cached reader blocked behind provider refresh")
+	}
+	close(release)
+	if result := <-refreshed; result.Status != "fresh" || calls.Load() != 2 {
+		t.Fatalf("refresh returned %s, provider calls %d", result.Status, calls.Load())
+	}
+}

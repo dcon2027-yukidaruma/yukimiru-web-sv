@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/dcon2027-yukidaruma/yukimiru-web-sv/internal/api"
 )
@@ -31,12 +32,13 @@ type realtimeChannel interface {
 type publisherChannels struct {
 	mu         sync.RWMutex
 	routes     map[string]realtimeChannel
+	latest     map[string]time.Time
 	allocating chan struct{}
 	open       func(context.Context, string) (realtimeChannel, error)
 }
 
 func newPublisherChannels(open func(context.Context, string) (realtimeChannel, error)) *publisherChannels {
-	return &publisherChannels{routes: make(map[string]realtimeChannel), allocating: make(chan struct{}, 1), open: open}
+	return &publisherChannels{routes: make(map[string]realtimeChannel), latest: make(map[string]time.Time), allocating: make(chan struct{}, 1), open: open}
 }
 
 func (c *publisherChannels) get(route string) realtimeChannel {
@@ -80,4 +82,32 @@ func (c *publisherChannels) ensure(ctx context.Context, route string) error {
 	c.routes[route] = channel
 	c.mu.Unlock()
 	return nil
+}
+
+// A compact subscription has its own channel, so old clients continue to
+// receive complete dashboard frames during a rolling deployment.
+func compactRoute(route string) string { return "v2-" + route }
+
+func (c *publisherChannels) recordLatest(route string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.routes[route] != nil && at.After(c.latest[route]) {
+		c.latest[route] = at
+	}
+}
+
+type heartbeatTarget struct {
+	route   string
+	channel realtimeChannel
+	latest  time.Time
+}
+
+func (c *publisherChannels) heartbeatTargets() []heartbeatTarget {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	targets := make([]heartbeatTarget, 0, len(c.routes))
+	for route, channel := range c.routes {
+		targets = append(targets, heartbeatTarget{route, channel, c.latest[route]})
+	}
+	return targets
 }

@@ -523,6 +523,11 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 		return response, nil
 	})
 	if err != nil {
+		if errors.Is(err, errHistoryBusy) {
+			w.Header().Set("Retry-After", "2")
+			fail(w, http.StatusTooManyRequests, "history capacity reached")
+			return
+		}
 		server.storageError(w, "history_view", err)
 		return
 	}
