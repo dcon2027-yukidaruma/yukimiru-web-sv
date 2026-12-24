@@ -2,6 +2,8 @@
 # Real Traefik and Compose regression: both directions and a rejected candidate.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+TRAEFIK_IMAGE=$(docker compose -f "$root/deploy/compose.yaml" config --no-interpolate --no-env-resolution --images traefik)
+export TRAEFIK_IMAGE
 work=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="yukimiru-slot-test-$$"
 export YUKIMIRU_HEALTH_URL=http://127.0.0.1:${SLOT_TEST_PORT:-18080}/healthz
@@ -43,7 +45,7 @@ services:
       MODE: good
       REALTIME: "yes"
   traefik:
-    image: traefik:v3.6
+    image: "${TRAEFIK_IMAGE:?TRAEFIK_IMAGE required}"
     command: ["--configFile=/etc/traefik/traefik.yaml"]
     ports: ["127.0.0.1:${SLOT_TEST_PORT:-18080}:8080"]
     volumes: ["./traefik:/etc/traefik:ro"]
