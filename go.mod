@@ -9,7 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
-	github.com/aws/smithy-go v1.31.2
+	github.com/aws/smithy-go v1.32.0
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/pion/ice/v4 v4.4.10
