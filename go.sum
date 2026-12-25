@@ -8,8 +8,8 @@ github.com/Microsoft/go-winio v0.5.0 h1:Elr9Wn+sGKPlkaBvwu4mTrxtmOp3F3yV9qhaHbXG
 github.com/Microsoft/go-winio v0.5.0/go.mod h1:JPGBdM1cNvN/6ISo+n8V5iA4v8pBzdOpzfwIujj1a84=
 github.com/alicebob/miniredis/v2 v2.41.0 h1:LnpAh9DPc7EVkpykUnub2L+yPnZF1INHaNvdCMJSmqI=
 github.com/alicebob/miniredis/v2 v2.41.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/aws/aws-sdk-go-v2 v1.51.1 h1:o3MZY/n+xd3EEGbe2gWho624rrtmNHIVAvWd6Mw0tvU=
-github.com/aws/aws-sdk-go-v2 v1.51.1/go.mod h1:ILWYzcI7WQOf7NlSivEDCPFAwKC/hQe0p/OxP0rNDvM=
+github.com/aws/aws-sdk-go-v2 v1.51.2 h1:qctFgj+9zkrTcCOqHm5ZlrXToyVXLPUYF2uFSO4ZGfY=
+github.com/aws/aws-sdk-go-v2 v1.51.2/go.mod h1:w2QxbADxvPZZyTa2RUgI+/pPbAHdp6q9fi5tDcNVIEE=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.1 h1:mmd32a7nah/qXbBpjuq2HLo1laukD5AM5aYNc46up+c=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.1/go.mod h1:OiNxu4iPRjZCo1zinZuTbLZgErcwDkza1hm7Yio48Tg=
 github.com/aws/aws-sdk-go-v2/credentials v1.22.2 h1:UlcYB+/AwazPm4zOwD2kedrXbQbDpo6CBhQuEEepfsM=
@@ -30,8 +30,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.1 h1:YHa55VEST44T/k
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.1/go.mod h1:e2avU4sku31Fd81PAyi7mZ5cE6QomvW4pROC+OlpWUY=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2 h1:jO7hvXoAXf6woah01UPuZLRGGokzwtgl3/nEQUP64yc=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2/go.mod h1:zS8vAaB0Krd3q9F6Rx4q7IQD62w3vc/FBLK++tjXaSM=
-github.com/aws/smithy-go v1.31.2 h1:jJrhCt04FIToGIgaGlXMXSyT1i0UZ5jYTrQ561hCm9Y=
-github.com/aws/smithy-go v1.31.2/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
+github.com/aws/smithy-go v1.32.0 h1:5NA31XJg0zfhyeKUWhP+oaLjXOI+B1VbDdej8dVGiFw=
+github.com/aws/smithy-go v1.32.0/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
 github.com/bsm/ginkgo/v2 v2.12.0/go.mod h1:SwYbGRRDovPVboqFv0tPTcG1sN61LM1Z4ARdbAV9g4c=
 github.com/bsm/gomega v1.27.10 h1:yeMWxP2pV2fG3FgAODIY8EiRE3dy0aeFYt4l7wh6yKA=
