@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -417,94 +416,10 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	query := r.URL.Query()
-	metric, ok := viewMetrics[query.Get("metric")]
-	if !ok {
-		fail(w, http.StatusBadRequest, "invalid history metric")
-		return
-	}
-	state := query.Get("state")
-	if state == "" {
-		state = "all"
-	}
-	if !slices.Contains([]string{"all", "ok", "uncalibrated", "not_connected", "read_error", "missing"}, state) {
-		fail(w, http.StatusBadRequest, "invalid history state")
-		return
-	}
-	if query.Has("cursor") || query.Has("before") || query.Has("keys") || query.Has("sync") {
-		fail(w, http.StatusBadRequest, "invalid history view")
-		return
-	}
-	period, err := parseHistoryQuery(query, current)
+	query, err := parseViewQuery(r.URL.Query(), current)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	page := 0
-	if query.Has("page") {
-		page, err = strconv.Atoi(query.Get("page"))
-		if err != nil || page < 0 || page > math.MaxInt32/viewPageSize {
-			fail(w, http.StatusBadRequest, "invalid history page")
-			return
-		}
-	}
-	mode := query.Get("mode")
-	if mode != "" && mode != "page" && mode != "check" {
-		fail(w, http.StatusBadRequest, "invalid history view mode")
-		return
-	}
-	viewPeriod := viewRange{start: period.start, end: period.end}
-	if query.Has("anchor") {
-		viewPeriod.anchor, err = time.Parse(time.RFC3339Nano, query.Get("anchor"))
-		if err != nil || mode != "page" {
-			fail(w, http.StatusBadRequest, "invalid history anchor")
-			return
-		}
-	}
-	if query.Has("snapshot") {
-		snapshot, parseErr := strconv.ParseUint(query.Get("snapshot"), 10, 64)
-		if parseErr != nil || mode != "page" {
-			fail(w, http.StatusBadRequest, "invalid history snapshot")
-			return
-		}
-		viewPeriod.snapshot = &snapshot
-	}
-	var since uint64
-	var previousStep int64
-	if query.Has("since") {
-		since, err = strconv.ParseUint(query.Get("since"), 10, 64)
-		if err != nil {
-			fail(w, http.StatusBadRequest, "invalid history revision")
-			return
-		}
-		previousStep, err = strconv.ParseInt(query.Get("step"), 10, 64)
-		if err != nil || previousStep < 1 {
-			fail(w, http.StatusBadRequest, "invalid history step")
-			return
-		}
-	}
-	var known map[time.Time]bool
-	if query.Has("known") {
-		known = map[time.Time]bool{}
-		if mode != "" || !query.Has("since") {
-			fail(w, http.StatusBadRequest, "invalid history page keys")
-			return
-		}
-		if raw := query.Get("known"); raw != "" {
-			keys := strings.Split(raw, ",")
-			if len(keys) > viewPageSize {
-				fail(w, http.StatusBadRequest, "invalid history page keys")
-				return
-			}
-			for _, key := range keys {
-				at, parseErr := time.Parse(time.RFC3339Nano, key)
-				if parseErr != nil || known[at.UTC()] {
-					fail(w, http.StatusBadRequest, "invalid history page keys")
-					return
-				}
-				known[at.UTC()] = true
-			}
-		}
 	}
 	result, err := server.readHistory(r, func(ctx context.Context) (map[string]any, error) {
 		tx, err := store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -512,8 +427,8 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		defer tx.Rollback()
-		reader := viewReader{tx: tx, current: current, metric: metric, period: viewPeriod, cache: server.historyCache}
-		response, err := reader.response(ctx, query.Get("metric"), state, page, mode, query.Has("since"), since, previousStep, known)
+		reader := viewReader{tx: tx, current: current, metric: query.metric, period: query.period, cache: server.historyCache}
+		response, err := reader.response(ctx, query)
 		if err != nil {
 			return nil, err
 		}
@@ -531,19 +446,19 @@ func (server Server) historyView(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (r viewReader) response(ctx context.Context, metric, state string, page int, mode string, hasSince bool, since uint64, previousStep int64, known map[time.Time]bool) (map[string]any, error) {
+func (r viewReader) response(ctx context.Context, query viewQuery) (map[string]any, error) {
 	var revision uint64
 	err := r.tx.QueryRowContext(ctx, "SELECT revision FROM history_revisions WHERE device_id = ? AND source = ?", r.current.device, r.current.source).Scan(&revision)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	result := map[string]any{"revision": strconv.FormatUint(revision, 10)}
-	if mode == "check" {
+	if query.mode == "check" {
 		latest, err := r.boundary(ctx, viewRange{}, "DESC")
 		result["latest_at"] = latest
 		return result, err
 	}
-	if hasSince && revision == since && mode == "" {
+	if query.hasSince && revision == query.since && query.mode == "" {
 		result["unchanged"] = true
 		return result, nil
 	}
@@ -552,21 +467,21 @@ func (r viewReader) response(ctx context.Context, metric, state string, page int
 		return nil, err
 	}
 	result["latest_at"] = latest
-	records, err := r.page(ctx, state, page)
+	records, err := r.page(ctx, query.state, query.page)
 	if err != nil {
 		return nil, err
 	}
 	result["records"] = records
-	if hasSince && since < revision && known != nil {
-		dates, updates, err := r.pageChanges(ctx, records, since, known)
+	if query.hasSince && query.since < revision && query.known != nil {
+		dates, updates, err := r.pageChanges(ctx, records, query.since, query.known)
 		if err != nil {
 			return nil, err
 		}
 		result["record_dates"] = dates
 		result["records"] = updates
 	}
-	result["page"] = page
-	if mode == "page" {
+	result["page"] = query.page
+	if query.mode == "page" {
 		return result, nil
 	}
 	first, last, err := r.extent(ctx, r.period)
@@ -576,8 +491,8 @@ func (r viewReader) response(ctx context.Context, metric, state string, page int
 	step := graphStep(first, last)
 	result["step"] = step
 	result["anchor"] = last
-	if hasSince && since < revision && previousStep == step {
-		changed, err := r.changedBuckets(ctx, since, step)
+	if query.hasSince && query.since < revision && query.step == step {
+		changed, err := r.changedBuckets(ctx, query.since, step)
 		if err != nil {
 			return nil, err
 		}
@@ -591,7 +506,7 @@ func (r viewReader) response(ctx context.Context, metric, state string, page int
 			return result, nil
 		}
 	}
-	buckets, err := r.fullGraph(ctx, revision, step, metric)
+	buckets, err := r.fullGraph(ctx, revision, step, query.metricName)
 	if err != nil {
 		return nil, err
 	}
