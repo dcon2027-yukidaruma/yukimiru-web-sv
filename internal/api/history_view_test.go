@@ -51,6 +51,8 @@ func TestUnitHistoryView(t *testing.T) {
 	base := "/api/v1/history/view?device_id=roof-01&source=measured&metric=am2302:temperature_c"
 	for _, suffix := range []string{
 		"&state=invalid", "&page=-1", "&page=bad", "&start=2026-02-31", "&mode=bad", "&anchor=bad", "&snapshot=bad", "&since=bad", "&since=1&step=0", "&cursor=bad",
+		"&anchor=2026-12-22T00:00:00Z", "&snapshot=0", "&known=", "&mode=page&since=0&step=60&known=",
+		"&since=0&step=60&known=2026-12-22T00:00:00Z,2026-12-22T09:00:00%2B09:00",
 	} {
 		expect(t, send, "GET", base+suffix, "", "", "", 400)
 	}
