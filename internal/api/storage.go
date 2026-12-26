@@ -28,6 +28,13 @@ type LatestStore interface {
 	Latest(context.Context, string, string) ([]Sample, error)
 }
 
+func readRecentSamples(ctx context.Context, store Store, current selection, latestOnly bool) ([]Sample, error) {
+	if latest, ok := store.(LatestStore); latestOnly && ok {
+		return latest.Latest(ctx, current.device, current.source)
+	}
+	return store.History(ctx, current.device, current.source)
+}
+
 type MariaStore struct{ DB *sql.DB }
 
 func (store MariaStore) Save(ctx context.Context, sample Sample) error {

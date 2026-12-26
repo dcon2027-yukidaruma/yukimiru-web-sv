@@ -265,11 +265,7 @@ func (server Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	latestOnly := r.URL.Query().Get("history") == "0"
-	read := server.Store.History
-	if store, ok := server.Store.(LatestStore); latestOnly && ok {
-		read = store.Latest
-	}
-	samples, err := read(r.Context(), current.device, current.source)
+	samples, err := readRecentSamples(r.Context(), server.Store, current, latestOnly)
 	if err != nil {
 		server.storageError(w, "history", err)
 		return

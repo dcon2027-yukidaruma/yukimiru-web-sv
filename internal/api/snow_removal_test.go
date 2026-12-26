@@ -33,7 +33,7 @@ func (store snowLatestStore) Latest(_ context.Context, device, source string) ([
 	return nil, nil
 }
 
-func snowRemovalContract(t *testing.T, runOverHTTP bool) {
+func snowRemovalContract(t *testing.T, runOverHTTP, latestStore bool) {
 	t.Helper()
 	observed := testNow.Add(2 * time.Minute)
 	sample := Sample{DeviceID: "roof-42", Source: SourceMeasured, ObservedAt: observed, Readings: map[string]Reading{
@@ -104,7 +104,20 @@ func snowRemovalContract(t *testing.T, runOverHTTP bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := apiServer(snowLatestStore{sample: sample}, nil)
+	var store Store = snowLatestStore{sample: sample}
+	if !latestStore {
+		history := &memoryStore{samples: make(map[string]Sample)}
+		older := sample
+		older.ObservedAt = observed.Add(-time.Minute)
+		older.Readings = nil
+		for _, reading := range []Sample{sample, older} {
+			if err := history.Save(context.Background(), reading); err != nil {
+				t.Fatal(err)
+			}
+		}
+		store = history
+	}
+	server := apiServer(store, nil)
 	server.Now = func() time.Time { return observed }
 	server.SnowRemoval = service
 
@@ -163,11 +176,14 @@ func snowRemovalContract(t *testing.T, runOverHTTP bool) {
 	}
 }
 
-func TestUnitSnowRemovalContract(t *testing.T) { snowRemovalContract(t, false) }
+func TestUnitSnowRemovalContract(t *testing.T) {
+	t.Run("latest store", func(t *testing.T) { snowRemovalContract(t, false, true) })
+	t.Run("history store", func(t *testing.T) { snowRemovalContract(t, false, false) })
+}
 
-func TestIntegrationSnowRemovalContract(t *testing.T) { snowRemovalContract(t, false) }
+func TestIntegrationSnowRemovalContract(t *testing.T) { snowRemovalContract(t, false, true) }
 
-func TestE2ESnowRemovalContract(t *testing.T) { snowRemovalContract(t, true) }
+func TestE2ESnowRemovalContract(t *testing.T) { snowRemovalContract(t, true, true) }
 
 func TestUnitSnowRemovalFailures(t *testing.T) {
 	for _, tc := range []struct {

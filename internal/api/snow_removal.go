@@ -108,11 +108,7 @@ func (server Server) snowRemoval(w http.ResponseWriter, r *http.Request) {
 		input.AsOf = now.Truncate(time.Hour)
 		// Measured data are display-only until field validation and calibration
 		// records exist. Raw load-cell counts never become a mass estimate here.
-		read := server.Store.History
-		if store, ok := server.Store.(LatestStore); ok {
-			read = store.Latest
-		}
-		samples, err := read(r.Context(), current.device, current.source)
+		samples, err := readRecentSamples(r.Context(), server.Store, current, true)
 		if err != nil {
 			server.storageError(w, "latest snow removal inputs", err)
 			return
