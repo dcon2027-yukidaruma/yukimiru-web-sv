@@ -39,6 +39,7 @@ type Server struct {
 	Store         Store
 	Cache         CandidateCache
 	Weather       *WeatherService
+	SnowRemoval   *SnowRemovalService
 	Origins       []string
 	IngestToken   string
 	Now           func() time.Time
@@ -95,6 +96,7 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 		mux.HandleFunc("GET /api/v1/history", server.history)
 		mux.HandleFunc("GET /api/v1/history/view", server.historyView)
 		mux.HandleFunc("GET /api/v1/weather", server.weather)
+		mux.HandleFunc("GET /api/v1/snow-removal/recommendation", server.snowRemoval)
 	}
 	if server.Mode != ServiceAPI {
 		mux.HandleFunc("GET /api/v1/events", server.events)

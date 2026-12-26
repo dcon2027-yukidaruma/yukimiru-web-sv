@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling==1.29.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "snowfall-prediction"
+version = "0.1.0"
+description = "Yukimiru snow removal time recommendation service"
+requires-python = ">=3.13,<3.14"
+dependencies = ["waitress==3.0.2"]
+
+[project.scripts]
+snowfall-prediction = "snowfall_prediction.server:main"
+
+[dependency-groups]
+dev = ["numpy==2.2.6", "pytest==9.0.2", "pytest-cov==7.0.0", "ruff==0.17.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/snowfall_prediction"]
+
+[tool.ruff]
+line-length = 94
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "--import-mode=importlib"
+
+[tool.coverage.run]
+branch = true
+patch = ["subprocess"]
+sigterm = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

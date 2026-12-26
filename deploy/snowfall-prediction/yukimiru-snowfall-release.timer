@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for a tested snowfall prediction release every two minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

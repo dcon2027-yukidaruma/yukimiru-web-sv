@@ -1,0 +1,132 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+repository=ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
+channel="$repository:snowfall-prediction-production"
+state=/var/lib/yukimiru-snowfall-prediction/active-image
+network=yukimiru_edge
+service=snowfall-prediction
+label=io.yukimiru.service=snowfall-prediction
+limits=(--user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges
+    --memory 256m --cpus 0.75 --pids-limit 64 --init --log-driver local)
+
+inspect() {
+    docker container inspect --format "$1" "$2"
+}
+
+ready() {
+    docker exec "$1" python -c \
+        'import sys, urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); sys.exit(opener.open(sys.argv[1], timeout=2).status != 200)' \
+        "http://$2:8080/healthz"
+}
+
+connect_candidate() {
+    local container=$1 name=$2 attempt
+    for ((attempt = 0; attempt < 25; attempt++)); do
+        if ready "$container" 127.0.0.1 >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+    if (( attempt == 25 )); then
+        echo 'Prediction startup health check failed.' >&2
+        return 1
+    fi
+
+    local edge_ids bridge_ids
+    edge_ids=$(inspect "{{with index .NetworkSettings.Networks \"$network\"}}{{.NetworkID}}{{end}}" "$container") || return
+    if [[ -z $edge_ids ]]; then
+        docker network connect --alias "$service" "$network" "$container" || return
+    fi
+    bridge_ids=$(inspect '{{with index .NetworkSettings.Networks "bridge"}}{{.NetworkID}}{{end}}' "$container") || return
+    if [[ -n $bridge_ids ]]; then
+        docker network disconnect bridge "$container" || return
+    fi
+    ready "$container" "$name"
+}
+
+deploy() {
+    exec 9>/run/lock/yukimiru-snowfall-release.lock
+    flock -n 9 || { echo 'A prediction release is in progress.' >&2; return 75; }
+
+    local digest=$1 image revision candidate container current old other
+    if [[ -z $digest ]]; then
+        local pulled
+        pulled=$(docker pull "$channel")
+        printf '%s\n' "$pulled"
+        digest=$(sed -n 's/^Digest: //p' <<< "$pulled")
+    fi
+    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid release digest.' >&2; return 65; }
+
+    image="$repository@$digest"
+    candidate="yukimiru-snowfall-${digest:7:16}"
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        docker pull "$image"
+    fi
+    local title
+    read -r title revision <<< "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
+    if [[ $title != yukimiru-snowfall-prediction || ! $revision =~ ^[0-9a-f]{40}$ ]]; then
+        echo "Invalid snowfall prediction image metadata: $image" >&2
+        return 65
+    fi
+
+    current=$(cat "$state" 2>/dev/null || true)
+    if container=$(inspect '{{.Id}}' "$candidate" 2>/dev/null); then
+        if [[ $(inspect '{{.Config.Image}} {{index .Config.Labels "io.yukimiru.service"}}' "$container") != "$image $service" ]]; then
+            echo "Container name already in use: $candidate" >&2
+            return 65
+        fi
+        if [[ $(inspect '{{.State.Running}}' "$container") != true ]]; then
+            docker start "$container" >/dev/null
+        fi
+    else
+        container=$(docker run -d "${limits[@]}" --name "$candidate" --label "$label" \
+            --network bridge "$image")
+    fi
+
+    if ! connect_candidate "$container" "$candidate"; then
+        if [[ $current != "$image" ]]; then
+            docker rm --force "$container" >/dev/null
+        fi
+        echo "Prediction probe on $network failed for $image." >&2
+        return 1
+    fi
+
+    if [[ $(inspect '{{.HostConfig.RestartPolicy.Name}}' "$container") != unless-stopped ]]; then
+        docker update --restart unless-stopped "$container" >/dev/null
+    fi
+    if [[ $current != "$image" ]]; then
+        local temporary
+        temporary=$(mktemp "${state}.XXXXXXXX")
+        printf '%s\n' "$image" > "$temporary"
+        mv "$temporary" "$state"
+        echo "Deployed $image (commit $revision)."
+    fi
+    # Clear candidates from interrupted runs after the verified one is serving.
+    old=$(docker ps -aq --no-trunc --filter "label=$label")
+    while IFS= read -r other; do
+        if [[ -n $other && $other != "$container" ]]; then
+            docker stop --time 5 "$other" >/dev/null
+            docker rm "$other" >/dev/null
+        fi
+    done <<< "$old"
+}
+
+capture() {
+    local image digest
+    image=$(cat "$state")
+    digest=${image#"$repository"@}
+    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid archive image reference.' >&2; return 65; }
+    docker run --rm "${limits[@]}" --pull never \
+        --mount type=bind,src=/var/lib/yukimiru-snowfall-archive,dst=/data \
+        --entrypoint python "$image" -m snowfall_prediction.archive capture \
+        --weather-url https://api.yukimiru.iy0306.com/api/v1/weather --database /data/weather.sqlite3
+}
+
+case ${1:-} in
+    deploy) [[ $# -le 2 ]] && deploy "${2:-}" ;;
+    capture) [[ $# == 1 ]] && capture ;;
+    *) echo 'Expected: deploy [sha256:<64 hexadecimal characters>] | capture.' >&2; exit 64 ;;
+esac

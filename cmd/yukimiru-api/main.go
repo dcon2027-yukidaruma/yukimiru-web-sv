@@ -245,6 +245,12 @@ func run() (runError error) {
 		IngestToken: os.Getenv("INGEST_TOKEN"), Now: time.Now, Reporter: reporting,
 		StreamDone: ctx.Done(), Weather: api.NewWeatherService(),
 	}
+	if baseURL := os.Getenv("SNOWFALL_PREDICTION_URL"); baseURL != "" && mode != api.ServiceRealtime {
+		serverAPI.SnowRemoval, err = api.NewSnowRemovalService(baseURL)
+		if err != nil {
+			return err
+		}
+	}
 	appID, appSecret := os.Getenv("REALTIME_APP_ID"), os.Getenv("REALTIME_APP_SECRET")
 	if mode != api.ServiceAPI && (appID != "" || appSecret != "") {
 		if appID == "" || appSecret == "" {
