@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy the tested Yukimiru snowfall prediction service
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+StateDirectory=yukimiru-snowfall-prediction
+StateDirectoryMode=0750
+ExecStart=/usr/local/sbin/yukimiru-snowfall deploy
+TimeoutStartSec=5min

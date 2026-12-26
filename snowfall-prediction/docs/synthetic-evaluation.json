@@ -1,0 +1,674 @@
+{
+  "source": "simulation",
+  "uncertainty": "unvalidated_on_real_snow",
+  "model_version": "snow-removal-v1-f4bfc79dbcfc",
+  "configuration": {
+    "seed": 61362,
+    "epochs": 56,
+    "batch_size": 128,
+    "learning_rate": 0.003,
+    "mass_input_rows": 13003,
+    "score_input_rows": 5747,
+    "forecast_horizon_hours": 72,
+    "hidden_widths": [
+      24,
+      12
+    ],
+    "numpy_version": "2.2.6"
+  },
+  "splits": {
+    "train": {
+      "cases": 1000,
+      "first_experiment": "simulation-0001",
+      "last_experiment": "simulation-1000",
+      "first_as_of": "2025-01-01T12:00:00+09:00",
+      "last_as_of": "2035-12-11T08:00:00+09:00"
+    },
+    "validation": {
+      "cases": 350,
+      "first_experiment": "simulation-1001",
+      "last_experiment": "simulation-1350",
+      "first_as_of": "2035-12-15T11:00:00+09:00",
+      "last_as_of": "2039-10-11T07:00:00+09:00"
+    },
+    "test": {
+      "cases": 200,
+      "first_experiment": "simulation-1351",
+      "last_experiment": "simulation-1550",
+      "first_as_of": "2039-10-15T15:00:00+09:00",
+      "last_as_of": "2041-12-19T10:00:00+09:00"
+    }
+  },
+  "validation": {
+    "deep_learning": {
+      "cases": 350,
+      "exact_decision_matches": 308,
+      "exact_decision_match_rate_wilson_95": [
+        0.8418,
+        0.91
+      ],
+      "exact_recommendations": 91,
+      "expected_recommendations": 114,
+      "actual_recommendations": 124,
+      "proposals_ending_at_or_after_limit": 8,
+      "late_proposal_rate_wilson_95": [
+        0.0331,
+        0.1222
+      ],
+      "reference_status_counts": {
+        "no_slot": 29,
+        "not_reached": 183,
+        "candidate": 114,
+        "already_reached": 24
+      },
+      "status_confusion_reference_then_model": {
+        "no_slot:no_slot": 24,
+        "not_reached:not_reached": 169,
+        "candidate:candidate": 105,
+        "already_reached:already_reached": 24,
+        "candidate:not_reached": 7,
+        "not_reached:candidate": 14,
+        "no_slot:candidate": 5,
+        "candidate:no_slot": 2
+      },
+      "failure_examples": [
+        {
+          "experiment": "simulation-1008",
+          "as_of": "2036-01-12T01:00:00+09:00",
+          "threshold_kg": 2.93472,
+          "latest_mass_kg": 1.88287,
+          "first_hour_at_limit": 65,
+          "expected": [
+            "candidate",
+            "2036-01-14T08:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1011",
+          "as_of": "2036-01-24T08:00:00+09:00",
+          "threshold_kg": 0.78694,
+          "latest_mass_kg": 0.27435,
+          "first_hour_at_limit": 30,
+          "expected": [
+            "candidate",
+            "2036-01-25T08:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2036-01-24T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1025",
+          "as_of": "2036-03-20T15:00:00+09:00",
+          "threshold_kg": 3.43593,
+          "latest_mass_kg": 1.26637,
+          "first_hour_at_limit": null,
+          "expected": [
+            "not_reached",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2036-03-22T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1030",
+          "as_of": "2036-04-09T07:00:00+09:00",
+          "threshold_kg": 1.40989,
+          "latest_mass_kg": 0.32294,
+          "first_hour_at_limit": 59,
+          "expected": [
+            "candidate",
+            "2036-04-09T12:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1051",
+          "as_of": "2036-07-02T01:00:00+09:00",
+          "threshold_kg": 3.52396,
+          "latest_mass_kg": 1.68191,
+          "first_hour_at_limit": null,
+          "expected": [
+            "not_reached",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2036-07-03T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1067",
+          "as_of": "2036-09-04T00:00:00+09:00",
+          "threshold_kg": 2.05414,
+          "latest_mass_kg": 0.1754,
+          "first_hour_at_limit": null,
+          "expected": [
+            "not_reached",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2036-09-06T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1073",
+          "as_of": "2036-09-28T01:00:00+09:00",
+          "threshold_kg": 1.8045,
+          "latest_mass_kg": 0.90201,
+          "first_hour_at_limit": 47,
+          "expected": [
+            "candidate",
+            "2036-09-28T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2036-09-28T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1087",
+          "as_of": "2036-11-23T10:00:00+09:00",
+          "threshold_kg": 2.21848,
+          "latest_mass_kg": 1.3492,
+          "first_hour_at_limit": 28,
+          "expected": [
+            "candidate",
+            "2036-11-24T08:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2036-11-23T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        }
+      ],
+      "late_proposal_examples": [
+        {
+          "experiment": "simulation-1005",
+          "as_of": "2035-12-31T18:00:00+09:00",
+          "threshold_kg": 1.64595,
+          "latest_mass_kg": 0.48638,
+          "first_hour_at_limit": 60,
+          "expected": [
+            "candidate",
+            "2036-01-01T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2036-01-03T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1056",
+          "as_of": "2036-07-22T05:00:00+09:00",
+          "threshold_kg": 0.30172,
+          "latest_mass_kg": 0.29439,
+          "first_hour_at_limit": 2,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2036-07-22T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1080",
+          "as_of": "2036-10-26T11:00:00+09:00",
+          "threshold_kg": 2.86635,
+          "latest_mass_kg": 1.80266,
+          "first_hour_at_limit": 28,
+          "expected": [
+            "candidate",
+            "2036-10-26T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2036-10-27T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1151",
+          "as_of": "2037-08-06T07:00:00+09:00",
+          "threshold_kg": 0.46835,
+          "latest_mass_kg": 0.3012,
+          "first_hour_at_limit": 5,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2037-08-06T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1155",
+          "as_of": "2037-08-22T18:00:00+09:00",
+          "threshold_kg": 1.72902,
+          "latest_mass_kg": 1.26288,
+          "first_hour_at_limit": 12,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2037-08-23T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1197",
+          "as_of": "2038-02-06T11:00:00+09:00",
+          "threshold_kg": 1.15902,
+          "latest_mass_kg": 1.06963,
+          "first_hour_at_limit": 4,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2038-02-06T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1271",
+          "as_of": "2038-11-29T00:00:00+09:00",
+          "threshold_kg": 1.24785,
+          "latest_mass_kg": 0.3186,
+          "first_hour_at_limit": 45,
+          "expected": [
+            "candidate",
+            "2038-11-29T08:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2038-12-01T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        },
+        {
+          "experiment": "simulation-1302",
+          "as_of": "2039-04-02T05:00:00+09:00",
+          "threshold_kg": 1.56703,
+          "latest_mass_kg": 1.49166,
+          "first_hour_at_limit": 7,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "candidate",
+            "2039-04-02T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        }
+      ]
+    }
+  },
+  "test": {
+    "deep_learning": {
+      "cases": 200,
+      "exact_decision_matches": 170,
+      "exact_decision_match_rate_wilson_95": [
+        0.7939,
+        0.8929
+      ],
+      "exact_recommendations": 62,
+      "expected_recommendations": 84,
+      "actual_recommendations": 84,
+      "proposals_ending_at_or_after_limit": 1,
+      "late_proposal_rate_wilson_95": [
+        0.0021,
+        0.0644
+      ],
+      "reference_status_counts": {
+        "candidate": 84,
+        "no_slot": 14,
+        "not_reached": 96,
+        "already_reached": 6
+      },
+      "status_confusion_reference_then_model": {
+        "candidate:not_reached": 4,
+        "candidate:candidate": 77,
+        "no_slot:no_slot": 14,
+        "not_reached:not_reached": 88,
+        "candidate:no_slot": 3,
+        "already_reached:already_reached": 6,
+        "not_reached:candidate": 7,
+        "not_reached:no_slot": 1
+      },
+      "failure_examples": [
+        {
+          "experiment": "simulation-1351",
+          "as_of": "2039-10-15T15:00:00+09:00",
+          "threshold_kg": 1.86592,
+          "latest_mass_kg": 1.27778,
+          "first_hour_at_limit": 55,
+          "expected": [
+            "candidate",
+            "2039-10-17T12:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1366",
+          "as_of": "2039-12-14T14:00:00+09:00",
+          "threshold_kg": 2.73223,
+          "latest_mass_kg": 1.87549,
+          "first_hour_at_limit": 32,
+          "expected": [
+            "candidate",
+            "2039-12-15T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2039-12-15T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1374",
+          "as_of": "2040-01-15T13:00:00+09:00",
+          "threshold_kg": 3.01193,
+          "latest_mass_kg": 1.94878,
+          "first_hour_at_limit": 43,
+          "expected": [
+            "candidate",
+            "2040-01-16T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2040-01-16T08:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1375",
+          "as_of": "2040-01-19T13:00:00+09:00",
+          "threshold_kg": 2.18164,
+          "latest_mass_kg": 1.60126,
+          "first_hour_at_limit": 41,
+          "expected": [
+            "candidate",
+            "2040-01-20T12:00:00+09:00"
+          ],
+          "actual": [
+            "no_slot",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1390",
+          "as_of": "2040-03-19T23:00:00+09:00",
+          "threshold_kg": 2.18221,
+          "latest_mass_kg": 1.71176,
+          "first_hour_at_limit": 18,
+          "expected": [
+            "candidate",
+            "2040-03-20T08:00:00+09:00"
+          ],
+          "actual": [
+            "no_slot",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1393",
+          "as_of": "2040-03-31T08:00:00+09:00",
+          "threshold_kg": 2.26345,
+          "latest_mass_kg": 1.29731,
+          "first_hour_at_limit": 58,
+          "expected": [
+            "candidate",
+            "2040-04-02T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2040-03-31T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1394",
+          "as_of": "2040-04-04T13:00:00+09:00",
+          "threshold_kg": 1.42553,
+          "latest_mass_kg": 0.53213,
+          "first_hour_at_limit": 27,
+          "expected": [
+            "candidate",
+            "2040-04-05T08:00:00+09:00"
+          ],
+          "actual": [
+            "no_slot",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1411",
+          "as_of": "2040-06-11T19:00:00+09:00",
+          "threshold_kg": 3.48112,
+          "latest_mass_kg": 1.39307,
+          "first_hour_at_limit": 70,
+          "expected": [
+            "candidate",
+            "2040-06-12T08:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        }
+      ],
+      "late_proposal_examples": [
+        {
+          "experiment": "simulation-1377",
+          "as_of": "2040-01-27T02:00:00+09:00",
+          "threshold_kg": 2.6045,
+          "latest_mass_kg": 1.70098,
+          "first_hour_at_limit": 23,
+          "expected": [
+            "candidate",
+            "2040-01-27T12:00:00+09:00"
+          ],
+          "actual": [
+            "candidate",
+            "2040-01-28T12:00:00+09:00"
+          ],
+          "proposed_end_at_or_after_limit": true
+        }
+      ]
+    },
+    "constant_mass_baseline": {
+      "cases": 200,
+      "exact_decision_matches": 102,
+      "exact_decision_match_rate_wilson_95": [
+        0.4412,
+        0.5784
+      ],
+      "exact_recommendations": 0,
+      "expected_recommendations": 84,
+      "actual_recommendations": 0,
+      "proposals_ending_at_or_after_limit": 0,
+      "late_proposal_rate_wilson_95": null,
+      "reference_status_counts": {
+        "candidate": 84,
+        "no_slot": 14,
+        "not_reached": 96,
+        "already_reached": 6
+      },
+      "status_confusion_reference_then_model": {
+        "candidate:not_reached": 84,
+        "no_slot:not_reached": 14,
+        "not_reached:not_reached": 96,
+        "already_reached:already_reached": 6
+      },
+      "failure_examples": [
+        {
+          "experiment": "simulation-1351",
+          "as_of": "2039-10-15T15:00:00+09:00",
+          "threshold_kg": 1.86592,
+          "latest_mass_kg": 1.27778,
+          "first_hour_at_limit": 55,
+          "expected": [
+            "candidate",
+            "2039-10-17T12:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1352",
+          "as_of": "2039-10-19T00:00:00+09:00",
+          "threshold_kg": 2.17736,
+          "latest_mass_kg": 0.98655,
+          "first_hour_at_limit": 58,
+          "expected": [
+            "candidate",
+            "2039-10-20T08:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1353",
+          "as_of": "2039-10-23T10:00:00+09:00",
+          "threshold_kg": 2.1439,
+          "latest_mass_kg": 1.78259,
+          "first_hour_at_limit": 21,
+          "expected": [
+            "candidate",
+            "2039-10-23T12:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1354",
+          "as_of": "2039-10-27T20:00:00+09:00",
+          "threshold_kg": 0.77886,
+          "latest_mass_kg": 0.76098,
+          "first_hour_at_limit": 1,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1355",
+          "as_of": "2039-10-31T03:00:00+09:00",
+          "threshold_kg": 1.05019,
+          "latest_mass_kg": 0.88323,
+          "first_hour_at_limit": 11,
+          "expected": [
+            "candidate",
+            "2039-10-31T08:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1357",
+          "as_of": "2039-11-08T04:00:00+09:00",
+          "threshold_kg": 0.86062,
+          "latest_mass_kg": 0.78544,
+          "first_hour_at_limit": 3,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1360",
+          "as_of": "2039-11-20T14:00:00+09:00",
+          "threshold_kg": 1.72702,
+          "latest_mass_kg": 1.20561,
+          "first_hour_at_limit": 20,
+          "expected": [
+            "no_slot",
+            null
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        },
+        {
+          "experiment": "simulation-1363",
+          "as_of": "2039-12-02T09:00:00+09:00",
+          "threshold_kg": 1.15522,
+          "latest_mass_kg": 0.50741,
+          "first_hour_at_limit": 31,
+          "expected": [
+            "candidate",
+            "2039-12-02T12:00:00+09:00"
+          ],
+          "actual": [
+            "not_reached",
+            null
+          ],
+          "proposed_end_at_or_after_limit": false
+        }
+      ],
+      "late_proposal_examples": []
+    }
+  }
+}

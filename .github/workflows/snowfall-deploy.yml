@@ -1,0 +1,75 @@
+name: Snowfall prediction deployment
+
+on:
+  workflow_call:
+    secrets:
+      ATLAS_MEMBERS_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/dcon2027-yukidaruma/yukimiru-web-sv
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: snowfall-prediction
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:snowfall-prediction-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=yukimiru-snowfall-prediction
+            org.opencontainers.image.source=https://github.com/dcon2027-yukidaruma/yukimiru-web-sv
+            org.opencontainers.image.revision=${{ github.sha }}
+
+  promote:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: yukimiru-snowfall-production-promotion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require active organization membership
+        env:
+          GH_TOKEN: ${{ secrets.ATLAS_MEMBERS_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: scripts/check-org-membership.sh "$ACTOR" "$TRIGGERING_ACTOR"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Promote tested image for the production pull timer
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          docker buildx imagetools create --tag "$IMAGE:snowfall-prediction-production" "$IMAGE@$DIGEST"
+          echo "Queued $IMAGE@$DIGEST for the production pull timer." >> "$GITHUB_STEP_SUMMARY"

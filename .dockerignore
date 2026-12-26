@@ -8,6 +8,7 @@ coverage*
 *.out
 docs
 deploy
+snowfall-prediction
 
 coverage/
 *.out

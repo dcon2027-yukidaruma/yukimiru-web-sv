@@ -1,0 +1,11 @@
+[Unit]
+Description=Archive the latest Yukimiru weather forecast snapshot
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+ConditionPathExists=/var/lib/yukimiru-snowfall-prediction/active-image
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/yukimiru-snowfall capture
+TimeoutStartSec=2min

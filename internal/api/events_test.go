@@ -197,11 +197,15 @@ func assertEvent(t *testing.T, result <-chan eventResult) {
 func eventHTTPContract(t *testing.T, store Store, cache CandidateCache, device string) {
 	t.Helper()
 	serverAPI := apiServer(store, cache)
-	server := httptest.NewUnstartedServer(serverAPI.Handler())
+	handler := serverAPI.Handler()
+	server := httptest.NewUnstartedServer(handler)
 	// SSE must continue past the normal HTTP response write deadline.
 	server.Config.WriteTimeout = 100 * time.Millisecond
 	server.Start()
 	defer server.Close()
+	// Keep the artificial streaming deadline off writes to the test database.
+	ingest := httptest.NewServer(handler)
+	defer ingest.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	connect := func(device, source string) *bufio.Reader {
@@ -231,13 +235,13 @@ func eventHTTPContract(t *testing.T, store Store, cache CandidateCache, device s
 	onOther := pendingEvent(other)
 	post := func(source string, body string, status int) {
 		t.Helper()
-		request, err := http.NewRequestWithContext(ctx, "POST", server.URL+"/api/v1/readings", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, "POST", ingest.URL+"/api/v1/readings", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer secret")
 		request.Header.Set("Content-Type", "application/json")
-		response, err := server.Client().Do(request)
+		response, err := ingest.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
