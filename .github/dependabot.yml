@@ -44,3 +44,15 @@ updates:
       interval: cron
       cronjob: "0 6 * * *"
       timezone: Asia/Tokyo
+  - package-ecosystem: uv
+    directory: "/snowfall-prediction"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: docker
+    directory: "/snowfall-prediction"
+    schedule:
+      interval: cron
+      cronjob: "0 6 * * *"
+      timezone: Asia/Tokyo
