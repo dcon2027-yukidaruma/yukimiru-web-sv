@@ -12,7 +12,7 @@ require (
 	github.com/aws/smithy-go v1.32.1
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/pion/ice/v4 v4.4.10
+	github.com/pion/ice/v4 v4.4.11
 	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/redis/go-redis/v9 v9.24.1
