@@ -29,6 +29,8 @@ JSONLの各行に1実験を置きます。ルートには `experiment_id`、`dev
 | `mass_calibrated` | 2台とも測定値が有効で、校正の適用条件と測定可能範囲を満たす観測で `true` |
 | `distance_cm` / `probe_temperature_c` / `air_temperature_c` / `humidity_percent` / `snow_mass_kg` | 正規化した観測値。欠測項目は `null` |
 
+`roof-01`でAM2302をRaspberry Piの筐体内に置いた期間は、筐体温湿度を外気の入力から除きます。`air_temperature_c`と`humidity_percent`は外気の独立した実測がない限り`null`です。`probe_temperature_c`には正常なDS18B20の値だけを記録し、欠測時は`null`とします。室内試験と屋外設置の記録は分けてください。正規化した値からセンサーの設置場所を復元できないため、出典が確認できない記録は学習・評価から外してください。
+
 1観測の例です。時刻・計測値は形式説明用の値です。
 
 ```json
