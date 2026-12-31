@@ -55,3 +55,5 @@ for suite in unit integration e2e; do
   uv run --locked pytest "tests/$suite" --cov=snowfall_prediction --cov-fail-under=80 || exit 1
 done
 ```
+
+合成データを使ってしきい値判定、回帰、DLを同じ条件で比較した結果と再現手順は[比較実験](experiments/README.md)を参照してください。
