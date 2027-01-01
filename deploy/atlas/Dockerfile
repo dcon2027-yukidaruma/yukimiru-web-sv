@@ -1,4 +1,4 @@
-FROM arigaio/atlas:1.4.8@sha256:3771cdd102eb6b32bad475e95ec95fdf0bd3840a1a5a1971232d7a1895d691ec AS upstream
+FROM arigaio/atlas:1.4.9@sha256:527cb2f8fe4d8080b72cc84ddb0f56c5ec67bbb4c0832dbc82df9144a96ada39 AS upstream
 
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache ca-certificates \
