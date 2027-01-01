@@ -13,7 +13,7 @@ dependencies = ["waitress==3.0.2"]
 snowfall-prediction = "snowfall_prediction.server:main"
 
 [dependency-groups]
-dev = ["numpy==2.5.5", "pytest==9.2.0", "pytest-cov==7.1.0", "ruff==0.17.8"]
+dev = ["numpy==2.6.0", "pytest==9.2.0", "pytest-cov==7.1.0", "ruff==0.17.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/snowfall_prediction"]
