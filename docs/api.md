@@ -104,6 +104,14 @@ data: refresh
 
 `REDIS_URL`未設定時は各API内だけで配信します。Redisへの接続や配信完了を待たずにAPIを起動し、保存結果を返します。Redis切断中や送信キューが満杯の場合も保存と同じAPI内の配信は継続します。Redis復旧後は自動で再購読します。Pub/Subに再生機能はないため、受信できなかった更新は画面の再接続時または1分ごとの照合で反映します。
 
+## カメラによる暫定積雪深
+
+`GET /api/v1/camera-snow-estimate`は、`roof-01`のカメラが見ている奥の縁の中央（`source=camera_estimate`、`target=far_edge_center`）の暫定推定を返します。屋根中央付近の実測を基準に換算した値で、単位はcmです。Piの実測、シミュレーション、荷重や除雪の判定とは独立しています。
+
+撮影時刻`observed_at`から`valid_until`の直前まで、最大3分間だけ`status=provisional`と数値の`depth_cm`を返します。時刻はUTCのRFC 3339形式です。`reason=extrapolated`は校正点を超えた参考値です。暗さ、白飛び、期限切れ、ファイルの欠損や読み取り失敗などでは`status=unavailable`と`depth_cm: null`、両時刻`null`を返します。レスポンスはキャッシュされません。
+
+直接APIを起動するときは、`CAMERA_SNOW_ESTIMATE_FILE`に集計用JSONのパスを指定します。未設定の場合は`unavailable`を返します。[本番での接続方法](production.md#カメラ推定の接続)を参照してください。
+
 ## 気象予報
 
 `GET /api/v1/weather`は[Open-Meteo Weather Forecast API](https://open-meteo.com/en/docs)から取得した新潟県長岡市周辺（市中心付近、北緯37.45度・東経138.85度）の気象予報を返します。観測機器の正確な位置情報は送信しません。現在の周辺気象（気象モデルの推定値）、進行中の時間帯から24枠の時間別予報、日本時間の当日から7日間の日別予報を取得します。実測・シミュレーションのどちらを表示する場合にも、同じ実際の予報を返します。

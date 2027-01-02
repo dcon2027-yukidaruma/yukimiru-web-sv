@@ -22,6 +22,14 @@ flowchart LR
 
 本番APIの公開先は`https://api.yukimiru.iy0306.com`です。リクエストをTraefikで受け付け、計測・照会はGo API、SSEとWebRTCシグナリングは独立した配信サービスへ転送します。MariaDB、Redis、Datadog Agentのポートはホストに公開しません。Raspberry Piからの書き込みにはデータの不正混入を防ぐため、別途共有トークンを設定します。
 
+## カメラ推定の接続
+
+推定処理が`latest.json`を原子的に更新する、集計専用のディレクトリを用意します。画像や位置情報を含むディレクトリから分けてください。APIコンテナのUID・GIDは`10001:10001`です。新しいファイルに置き換わった後も、コンテナが集計ディレクトリを通過して`latest.json`を読めるようにします。
+
+本番のAnsible変数`camera_snow_estimate_dir`に集計ディレクトリの絶対パスを指定します。稼働設定の環境変数名は`CAMERA_SNOW_ESTIMATE_DIR`です。Composeは青・緑のAPIにディレクトリを読み取り専用でマウントします。この設定が空の場合、APIは空のボリュームを参照し、画面には「推定できません」と表示します。
+
+設定反映後は`GET /api/v1/camera-snow-estimate`で撮影時刻・有効期限・推定値を照合します。生画像はAPIに渡しません。
+
 ## 計測履歴のR2移行とリアルタイム配信
 
 Cloudflareで計測専用の非公開R2バケット`yukimiru-readings`と、Realtime SFUアプリ`yukimiru`を作成します。R2のS3 APIトークンには対象バケットのObject Read & Write権限を付与します。SFU App Secretはリアルタイム配信サービスの設定として管理します。

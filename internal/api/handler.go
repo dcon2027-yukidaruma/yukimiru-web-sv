@@ -35,18 +35,19 @@ const (
 const RealtimeServiceHeader = "X-Yukimiru-Realtime-Service"
 
 type Server struct {
-	Mode          ServiceMode
-	Store         Store
-	Cache         CandidateCache
-	Weather       *WeatherService
-	SnowRemoval   *SnowRemovalService
-	Origins       []string
-	IngestToken   string
-	Now           func() time.Time
-	Reporter      Reporter
-	StreamDone    <-chan struct{}
-	RealtimeReady func() bool
-	Realtime      interface {
+	Mode                   ServiceMode
+	Store                  Store
+	Cache                  CandidateCache
+	Weather                *WeatherService
+	SnowRemoval            *SnowRemovalService
+	CameraSnowEstimateFile string
+	Origins                []string
+	IngestToken            string
+	Now                    func() time.Time
+	Reporter               Reporter
+	StreamDone             <-chan struct{}
+	RealtimeReady          func() bool
+	Realtime               interface {
 		http.Handler
 		Publish(Dashboard)
 	}
@@ -97,6 +98,7 @@ func (server Server) HandlerWithRedis(ctx context.Context, client *redis.Client)
 		mux.HandleFunc("GET /api/v1/history/view", server.historyView)
 		mux.HandleFunc("GET /api/v1/weather", server.weather)
 		mux.HandleFunc("GET /api/v1/snow-removal/recommendation", server.snowRemoval)
+		mux.HandleFunc("GET /api/v1/camera-snow-estimate", server.cameraSnowEstimate)
 	}
 	if server.Mode != ServiceAPI {
 		mux.HandleFunc("GET /api/v1/events", server.events)
