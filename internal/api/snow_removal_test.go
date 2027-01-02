@@ -21,6 +21,52 @@ func TestUnitSnowRemovalOrigin(t *testing.T) {
 	}
 }
 
+func TestUnitSnowRemovalEnclosureSensors(t *testing.T) {
+	sample := Sample{
+		DeviceID: "roof-01", Source: SourceMeasured, ObservedAt: testNow,
+		Readings: map[string]Reading{
+			"am2302": {Status: "ok", Values: map[string]any{"temperature_c": 31.0, "humidity_percent": 48.0}},
+		},
+	}
+	for _, tc := range []struct {
+		name, status string
+		temp         float64
+		valid        bool
+	}{
+		{"subzero", "ok", -3.2, true},
+		{"zero", "ok", 0, true},
+		{"missing", "", 0, false},
+		{"disconnected", "disconnected", 20, false},
+		{"read error", "read_error", 15, false},
+		{"uncalibrated", "uncalibrated", 18, false},
+		{"invalid", "ok", 126, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.status == "" {
+				delete(sample.Readings, "ds18b20")
+			} else {
+				sample.Readings["ds18b20"] = Reading{Status: tc.status, Values: map[string]any{"temperature_c": tc.temp}}
+			}
+			got := snowRemovalValues(sample)
+			if got.AirTemperatureC != nil || got.HumidityPercent != nil {
+				t.Fatal("enclosure readings entered the outdoor inputs")
+			}
+			if (got.ProbeTemperatureC != nil) != tc.valid || (tc.valid && *got.ProbeTemperatureC != tc.temp) {
+				t.Fatalf("unexpected probe reading for %q", tc.name)
+			}
+			am := sample.Readings["am2302"]
+			if am.Status != "ok" || am.Values["temperature_c"] != 31.0 || am.Values["humidity_percent"] != 48.0 {
+				t.Fatal("raw enclosure reading changed")
+			}
+		})
+	}
+	sample.Source = SourceSimulation
+	got := snowRemovalValues(sample)
+	if got.AirTemperatureC == nil || *got.AirTemperatureC != 31 || got.HumidityPercent == nil || *got.HumidityPercent != 48 {
+		t.Fatal("simulation must keep its own air readings")
+	}
+}
+
 type snowLatestStore struct {
 	Store
 	sample Sample

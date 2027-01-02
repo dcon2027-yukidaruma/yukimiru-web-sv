@@ -89,6 +89,7 @@ def test_duplicate_and_impossible_vintages_are_not_archived(tmp_path):
         ("late_sensor", "missing_history"),
         ("irregular_readings", "missing_history"),
         ("bad_sensor", "missing_history"),
+        ("enclosure_only", "missing_history"),
         ("impossible_sensor_value", "missing_history"),
         ("missing_mass_label", "missing_label"),
         ("uncalibrated_mass_label", "missing_label"),
@@ -110,6 +111,9 @@ def test_experiment_pair_exclusions(tmp_path, variant, exclusion):
         data["observations"][3].update(observed_at=shifted, available_at=shifted)
     if variant == "bad_sensor":
         data["observations"][3]["distance_cm"] = None
+    if variant == "enclosure_only":
+        # A valid probe cannot replace missing outdoor temperature and humidity.
+        data["observations"][3].update(air_temperature_c=None, humidity_percent=None)
     if variant == "impossible_sensor_value":
         data["observations"][3]["humidity_percent"] = 101
     if variant == "missing_mass_label":

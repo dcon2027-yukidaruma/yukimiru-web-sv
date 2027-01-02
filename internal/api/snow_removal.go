@@ -138,13 +138,22 @@ func snowRemovalValues(sample Sample) snowRemovalReading {
 		centimeters := *millimeters / 10
 		distance = &centimeters
 	}
-	return snowRemovalReading{
+	values := snowRemovalReading{
 		ObservedAt:        sample.ObservedAt,
 		DistanceCM:        distance,
 		ProbeTemperatureC: rangeValue("ds18b20", "temperature_c", -55, 125),
-		AirTemperatureC:   rangeValue("am2302", "temperature_c", -40, 80),
-		HumidityPercent:   rangeValue("am2302", "humidity_percent", 0, 100),
 	}
+	// On this installation the AM2302 monitors the Raspberry Pi enclosure.
+	// Keep its raw readings on the dashboard, separate from outdoor inputs.
+	if sample.Source == SourceMeasured && sample.DeviceID == "roof-01" {
+		if sample.Readings["ds18b20"].Status != "ok" {
+			values.ProbeTemperatureC = nil
+		}
+		return values
+	}
+	values.AirTemperatureC = rangeValue("am2302", "temperature_c", -40, 80)
+	values.HumidityPercent = rangeValue("am2302", "humidity_percent", 0, 100)
+	return values
 }
 
 func (service *SnowRemovalService) recommend(ctx context.Context, path, source string, input snowRemovalRequest) (json.RawMessage, error) {

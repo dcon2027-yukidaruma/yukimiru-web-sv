@@ -158,6 +158,8 @@ Redisにはデータ種別、日本時間の日付、最新値の鮮度、温湿
 
 デモは直近の日本時間06:00を `as_of` として、合成のセンサー履歴と気象予報を使います。実測モードでは、選択された機器の最新の距離、プローブ温度、気温、湿度のうち受信できた値を `latest` で返します。両荷重センサーの校正が確認できるまでは `snow_mass_kg` は `null` です。公開されているモデルの実雪精度は未検証で、`source=measured` の推薦は常に保留します。
 
+`device_id=roof-01`かつ`source=measured`では、防水プローブDS18B20の正常な値だけを`latest.probe_temperature_c`に返します。欠測時は`null`です。AM2302はRaspberry Piの筐体内を測るため、外気用の`latest.air_temperature_c`と`latest.humidity_percent`は`null`です。筐体の温湿度はダッシュボードと履歴で確認できます。実験ログへの転記は[設置条件別の記録方法](../snowfall-prediction/docs/field-data.md#実験ログの用意)に従います。
+
 | フィールド | 内容 |
 | --- | --- |
 | `status` | `candidate`（候補あり）、`not_reached`（72時間内に目安未到達の見込み）、`already_reached`（既に目安以上）、`no_slot`（目安到達前に終了できる候補なし）、`unavailable`（推論保留） |
