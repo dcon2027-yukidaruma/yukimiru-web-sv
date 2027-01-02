@@ -57,6 +57,7 @@ services:
       LISTEN_ADDR: ":8080"
       YUKIMIRU_SERVICE_MODE: "${API_SERVICE_MODE:-combined}"
       SNOWFALL_PREDICTION_URL: "${SNOWFALL_PREDICTION_URL-http://snowfall-prediction:8080}"
+      CAMERA_SNOW_ESTIMATE_FILE: /run/yukimiru/camera-snow-estimate/latest.json
       DATABASE_DSN: "yukimiru:${DB_PASSWORD:?DB_PASSWORD required}@tcp(mariadb:3306)/yukimiru?parseTime=true&loc=UTC"
       REDIS_URL: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD required}@redis:6379/0"
       CORS_ORIGINS: https://yukimiru.iy0306.com
@@ -76,6 +77,13 @@ services:
       DD_VERSION: "${API_VERSION:-unknown}"
       DD_AGENT_HOST: "${DD_AGENT_HOST:-}"
       DD_DOGSTATSD_PORT: "8125"
+    volumes:
+      - type: bind
+        source: "${CAMERA_SNOW_ESTIMATE_DIR:-./camera-snow-estimate}"
+        target: /run/yukimiru/camera-snow-estimate
+        read_only: true
+        bind:
+          create_host_path: true
     labels:
       com.datadoghq.tags.env: production
       com.datadoghq.tags.service: yukimiru-api

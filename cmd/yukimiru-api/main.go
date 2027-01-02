@@ -244,6 +244,7 @@ func run() (runError error) {
 		Mode: mode, Store: store, Cache: cache, Origins: strings.Split(os.Getenv("CORS_ORIGINS"), ","),
 		IngestToken: os.Getenv("INGEST_TOKEN"), Now: time.Now, Reporter: reporting,
 		StreamDone: ctx.Done(), Weather: api.NewWeatherService(),
+		CameraSnowEstimateFile: os.Getenv("CAMERA_SNOW_ESTIMATE_FILE"),
 	}
 	if baseURL := os.Getenv("SNOWFALL_PREDICTION_URL"); baseURL != "" && mode != api.ServiceRealtime {
 		serverAPI.SnowRemoval, err = api.NewSnowRemovalService(baseURL)

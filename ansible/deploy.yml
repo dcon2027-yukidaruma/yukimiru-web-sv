@@ -16,6 +16,7 @@
           - ansible_facts['distribution'] == 'Ubuntu'
           - public_mode in ['tunnel', 'direct', 'private']
           - operation in ['deploy', 'plan', 'apply']
+          - camera_snow_estimate_dir is not defined or camera_snow_estimate_dir is match('^/[A-Za-z0-9_./-]+$')
           - api_image is defined
           - db_password is match('^[A-Za-z0-9_~-]{16,}$')
           - db_root_password is match('^[A-Za-z0-9_~-]{16,}$')
