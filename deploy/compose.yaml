@@ -78,7 +78,12 @@ services:
       DD_AGENT_HOST: "${DD_AGENT_HOST:-}"
       DD_DOGSTATSD_PORT: "8125"
     volumes:
-      - "${CAMERA_SNOW_ESTIMATE_DIR:-camera-snow-estimate}:/run/yukimiru/camera-snow-estimate:ro"
+      - type: bind
+        source: "${CAMERA_SNOW_ESTIMATE_DIR:-./camera-snow-estimate}"
+        target: /run/yukimiru/camera-snow-estimate
+        read_only: true
+        bind:
+          create_host_path: true
     labels:
       com.datadoghq.tags.env: production
       com.datadoghq.tags.service: yukimiru-api
@@ -174,6 +179,5 @@ networks:
   data:
     internal: true
 volumes:
-  camera-snow-estimate:
   mariadb:
   acme:

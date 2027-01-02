@@ -26,7 +26,7 @@ flowchart LR
 
 推定処理が`latest.json`を原子的に更新する、集計専用のディレクトリを用意します。画像や位置情報を含むディレクトリから分けてください。APIコンテナのUID・GIDは`10001:10001`です。新しいファイルに置き換わった後も、コンテナが集計ディレクトリを通過して`latest.json`を読めるようにします。
 
-本番のAnsible変数`camera_snow_estimate_dir`に集計ディレクトリの絶対パスを指定します。稼働設定の環境変数名は`CAMERA_SNOW_ESTIMATE_DIR`です。Composeは青・緑のAPIにディレクトリを読み取り専用でマウントします。この設定が空の場合、APIは空のボリュームを参照し、画面には「推定できません」と表示します。
+本番のAnsible変数`camera_snow_estimate_dir`に集計ディレクトリの絶対パスを指定します。稼働設定の環境変数名は`CAMERA_SNOW_ESTIMATE_DIR`です。Composeは青・緑のAPIにディレクトリを読み取り専用でマウントします。この設定が空の場合は、Composeファイルと同じ場所の`camera-snow-estimate`ディレクトリを参照します。そこに集計ファイルがなければ画面は「推定できません」と表示します。
 
 設定反映後は`GET /api/v1/camera-snow-estimate`で撮影時刻・有効期限・推定値を照合します。生画像はAPIに渡しません。
 
